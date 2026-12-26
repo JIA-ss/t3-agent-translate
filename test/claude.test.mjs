@@ -6,9 +6,9 @@ import { createClaude } from '../src/claude.mjs';
 
 function makeRecorder(impl) {
   const calls = [];
-  const translate = async (text, direction) => {
-    calls.push({ text, direction });
-    return impl(text, direction, calls.length);
+  const translate = async (text, direction, meta) => {
+    calls.push({ text, direction, meta });
+    return impl(text, direction, calls.length, meta);
   };
   return { translate, calls };
 }
@@ -46,7 +46,9 @@ describe('input translation and rejection', () => {
 
     assert.equal(out, msg);
     assert.equal(out.message.content, 'EN:你好，帮我检查代码');
-    assert.deepEqual(calls, [{ text: '你好，帮我检查代码', direction: 'in' }]);
+    assert.deepEqual(calls, [
+      { text: '你好，帮我检查代码', direction: 'in', meta: { sessionId: undefined } },
+    ]);
   });
 
   it('translates text blocks while leaving tool_result blocks untouched', async () => {
@@ -75,7 +77,7 @@ describe('input translation and rejection', () => {
       content: [{ type: 'image', source: { type: 'base64', data: 'AAAA' } }],
     });
     assert.equal(out.message.content[1].text, 'EN:继续修复');
-    assert.deepEqual(calls, [{ text: '继续修复', direction: 'in' }]);
+    assert.deepEqual(calls, [{ text: '继续修复', direction: 'in', meta: { sessionId: undefined } }]);
   });
 
   it('passes through empty or whitespace-only user messages without calling translate', async () => {
@@ -432,7 +434,9 @@ describe('output translation, partial hiding, thinking, tools, and deduplication
       name: 'Read',
       input: { file_path: 'README.md' },
     });
-    assert.deepEqual(calls, [{ text: 'Checking the file now.', direction: 'out' }]);
+    assert.deepEqual(calls, [
+      { text: 'Checking the file now.', direction: 'out', meta: { sessionId: undefined } },
+    ]);
   });
 
   it('reuses cached translation for replayed assistant messages and matching result body', async () => {
@@ -654,8 +658,8 @@ describe('output translation, partial hiding, thinking, tools, and deduplication
     assert.equal(result.result, 'OUT:Working tree is clean.');
 
     assert.deepEqual(calls, [
-      { text: '检查状态', direction: 'in' },
-      { text: 'Working tree is clean.', direction: 'out' },
+      { text: '检查状态', direction: 'in', meta: { sessionId: undefined } },
+      { text: 'Working tree is clean.', direction: 'out', meta: { sessionId: undefined } },
     ]);
   });
 
@@ -664,5 +668,174 @@ describe('output translation, partial hiding, thinking, tools, and deduplication
     assert.equal(await adapter.input(null), null);
     assert.equal(await adapter.output(null), null);
     assert.equal(await adapter.output('raw'), 'raw');
+  });
+});
+
+describe('session history isolation and context-aware deduplication', () => {
+  it('passes explicit session_id without putting it into translated text', async () => {
+    const { translate, calls } = makeRecorder((text, dir) => `${dir.toUpperCase()}:${text}`);
+    const adapter = createClaude({ translate, failureText: '[ERR]' });
+
+    const userOut = await adapter.input({
+      type: 'user',
+      session_id: 'sess_explicit',
+      message: { role: 'user', content: '检查构建' },
+    });
+    const assistantOut = await adapter.output({
+      type: 'assistant',
+      session_id: 'sess_explicit',
+      message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'Build ok.' }] },
+    });
+    const resultOut = await adapter.output({
+      type: 'result',
+      session_id: 'sess_explicit',
+      subtype: 'success',
+      is_error: false,
+      result: 'Build ok.',
+    });
+
+    assert.equal(userOut.message.content, 'IN:检查构建');
+    assert.equal(assistantOut.message.content[0].text, 'OUT:Build ok.');
+    assert.equal(resultOut.result, 'OUT:Build ok.');
+    assert.deepEqual(calls, [
+      { text: '检查构建', direction: 'in', meta: { sessionId: 'sess_explicit' } },
+      { text: 'Build ok.', direction: 'out', meta: { sessionId: 'sess_explicit' } },
+    ]);
+  });
+
+  it('uses system/init session_id for ID-less messages until a conflicting top-level session_id appears', async () => {
+    const { translate, calls } = makeRecorder((text, dir) => `${dir.toUpperCase()}:${text}`);
+    const adapter = createClaude({ translate, failureText: '[ERR]' });
+
+    await adapter.output({ type: 'system', subtype: 'init', session_id: 'sess_init' });
+    await adapter.input({ type: 'user', message: { role: 'user', content: '第一条' } });
+    await adapter.output({
+      type: 'assistant',
+      session_id: 'sess_init',
+      message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'First reply.' }] },
+    });
+    await adapter.input({ type: 'user', message: { role: 'user', content: '第二条' } });
+
+    // A conflicting top-level session_id invalidates init fallback for subsequent ID-less messages.
+    await adapter.input({
+      type: 'user',
+      session_id: 'sess_other',
+      message: { role: 'user', content: '另一个线程' },
+    });
+    await adapter.input({ type: 'user', message: { role: 'user', content: '无ID后续' } });
+
+    // A new system/init establishes the new process session_id.
+    await adapter.output({ type: 'system', subtype: 'init', session_id: 'sess_new' });
+    await adapter.input({ type: 'user', message: { role: 'user', content: '新会话' } });
+
+    assert.deepEqual(calls, [
+      { text: '第一条', direction: 'in', meta: { sessionId: 'sess_init' } },
+      { text: 'First reply.', direction: 'out', meta: { sessionId: 'sess_init' } },
+      { text: '第二条', direction: 'in', meta: { sessionId: 'sess_init' } },
+      { text: '另一个线程', direction: 'in', meta: { sessionId: 'sess_other' } },
+      { text: '无ID后续', direction: 'in', meta: { sessionId: undefined } },
+      { text: '新会话', direction: 'in', meta: { sessionId: 'sess_new' } },
+    ]);
+  });
+
+  it('does not inherit session_id from prior non-init messages when system/init was absent', async () => {
+    const { translate, calls } = makeRecorder((text, dir) => `${dir.toUpperCase()}:${text}`);
+    const adapter = createClaude({ translate, failureText: '[ERR]' });
+
+    await adapter.input({
+      type: 'user',
+      session_id: 'sess_a',
+      message: { role: 'user', content: '线程A' },
+    });
+    await adapter.input({
+      type: 'user',
+      message: { role: 'user', content: '缺ID消息' },
+    });
+
+    assert.deepEqual(calls, [
+      { text: '线程A', direction: 'in', meta: { sessionId: 'sess_a' } },
+      { text: '缺ID消息', direction: 'in', meta: { sessionId: undefined } },
+    ]);
+  });
+
+  it('passes sessionId: undefined for subagent messages without invalidating main session', async () => {
+    const { translate, calls } = makeRecorder((text, dir) => `${dir.toUpperCase()}:${text}`);
+    const adapter = createClaude({ translate, failureText: '[ERR]' });
+
+    await adapter.output({ type: 'system', subtype: 'init', session_id: 'sess_main' });
+    await adapter.output({
+      type: 'assistant',
+      session_id: 'sess_sub',
+      parent_tool_use_id: 'toolu_sub_1',
+      message: { id: 'msub', role: 'assistant', content: [{ type: 'text', text: 'Subagent note.' }] },
+    });
+    await adapter.input({
+      type: 'user',
+      message: { role: 'user', content: '主线程继续' },
+    });
+
+    assert.deepEqual(calls, [
+      { text: 'Subagent note.', direction: 'out', meta: { sessionId: undefined } },
+      { text: '主线程继续', direction: 'in', meta: { sessionId: 'sess_main' } },
+    ]);
+  });
+
+  it('isolates assistant/result replay cache per session and re-translates on new turn', async () => {
+    let count = 0;
+    const { translate, calls } = makeRecorder((text, dir) => {
+      if (dir === 'in') return `IN:${text}`;
+      count += 1;
+      return `ZH${count}:${text}`;
+    });
+    const adapter = createClaude({ translate, failureText: '[ERR]' });
+
+    const a1 = await adapter.output({
+      type: 'assistant',
+      session_id: 'sess_1',
+      message: { id: 'same_id', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
+    });
+    const b1 = await adapter.output({
+      type: 'assistant',
+      session_id: 'sess_2',
+      message: { id: 'same_id', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
+    });
+    const rNoId = await adapter.output({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      result: 'Done.',
+    });
+    const r1 = await adapter.output({
+      type: 'result',
+      session_id: 'sess_1',
+      subtype: 'success',
+      is_error: false,
+      result: 'Done.',
+    });
+
+    // New turn in sess_2 via user input (even without prior result) clears sess_2 cache only.
+    await adapter.input({
+      type: 'user',
+      session_id: 'sess_2',
+      message: { role: 'user', content: '新回合' },
+    });
+    const b2 = await adapter.output({
+      type: 'assistant',
+      session_id: 'sess_2',
+      message: { id: 'same_id', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
+    });
+
+    assert.equal(a1.message.content[0].text, 'ZH1:Done.');
+    assert.equal(b1.message.content[0].text, 'ZH2:Done.');
+    assert.equal(rNoId.result, 'ZH3:Done.');
+    assert.equal(r1.result, 'ZH1:Done.');
+    assert.equal(b2.message.content[0].text, 'ZH4:Done.');
+    assert.deepEqual(calls, [
+      { text: 'Done.', direction: 'out', meta: { sessionId: 'sess_1' } },
+      { text: 'Done.', direction: 'out', meta: { sessionId: 'sess_2' } },
+      { text: 'Done.', direction: 'out', meta: { sessionId: undefined } },
+      { text: '新回合', direction: 'in', meta: { sessionId: 'sess_2' } },
+      { text: 'Done.', direction: 'out', meta: { sessionId: 'sess_2' } },
+    ]);
   });
 });

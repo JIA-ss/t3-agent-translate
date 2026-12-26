@@ -83,11 +83,29 @@ node bin/doctor.mjs doctor codex
 
 A phone connected to the same host and using that provider should see the host's translated replies. Other hosts, other providers and old chat records are unaffected. Native mobile behavior has not been verified.
 
+## Conversation context (opt-in)
+
+All three adapters use the same context engine. Put the following field inside `translator` to enable it. Without a `stateDir` it stays in memory. The default for existing installations is `"context": false` to avoid unexpectedly sharing earlier messages.
+
+```json
+{
+  "context": {
+    "maxChars": 12000,
+    "stateDir": "/absolute/private/directory/for-translation-history"
+  }
+}
+```
+
+- **What reaches the translator.** A fixed instruction, the masked originals of earlier user and assistant messages in chronological order, and the current text with its target language. Earlier translations are for local display only. Plain messages already in the target language can become reference text on the next call. Structured tool results, reasoning, system instructions, attachments and images are excluded. Text copied into ordinary prose still counts as prose. The wrapper continues to block unsupported attachments.
+- **Long chats.** Only the last request label changes position. Historical records keep their roles, text and placeholder identities. At 12,000 history units by default (UTF-16 length plus eight per record), local trimming keeps a recent tail of up to one third of the budget and spends up to one sixth on earlier terminology statements and the opening topic. Selection is heuristic. A separate summarizer is not invoked. The current message is additional and has its own 32,000-unit limit. Prefix caching depends on the provider. Trimming, concurrent requests and cache eviction can reduce hits.
+- **Persistence.** Optional SQLite stores masked originals and translations locally in plaintext, partitioned by provider, native session, endpoint, model, language and translator credential. Use a private directory outside repositories (0700 on Unix, database 0600). Inactive sessions older than 30 days are removed when the store opens. A bounded replay archive per session keeps up to 512 displaced records and 128 KiB of their text. Stop the wrapper and remove its dedicated state directory to erase local history. Changing the key or model starts a fresh namespace. Memory mode retains up to 128 sessions.
+- **Resume.** A stable provider session ID is required. Missing IDs, forks, portable handoffs and new native sessions may start without context. A cached replay does not append duplicate messages. Unrecognized historical text can be translated on its own without seeding live context. Failed language or placeholder validation with context retries just the current text once. Transport or credential errors do not retry. An invalid result never falls back to the source.
+
 ## Security and limitations
 
 - Translation is opt-in. There is no default cloud key and no fallback service. Inbound translation errors, malformed placeholders and unsupported prompt attachments block the translated turn. Codex and ACP return a local RPC error. Claude SDK input failures terminate that connection because there is no per-message error response. Retry only after checking the session.
 - Output errors show a Chinese error marker. Codex buffers deltas to paragraph or item completion. ACP groups adjacent text fragments. Claude waits for complete assistant text. Additional latency, different token counts and provider-visible differences are possible. Frame handling is ordered, so slow translations can also delay other messages on a shared CLI.
-- A bounded process-local cache reduces repeat calls. The wrapper writes no transcripts to disk. T3, the agent and the translation provider have their own retention policies. Historical text may be translated again during replay. Only ordinary chat messages are covered, and model history managed by the CLI remains separate from the displayed translation. Cross-provider handoffs may include displayed text.
+- Conversation context is opt-in. Only an explicit state directory enables disk persistence. T3, the agent and the translation provider have their own retention policies. Historical text may be translated again during replay. Only ordinary chat messages are covered, and model history managed by the CLI remains separate from the displayed translation. Cross-provider handoffs may include displayed text.
 - Code fences, inline code, paths, URLs and numbers receive best-effort placeholder protection. Both placeholders and language checks can reject legitimate input. Messages containing recognized secrets are rejected. This is not comprehensive redaction. Do not paste secrets. Unsupported media or embedded context may require using an unwrapped session. A trusted translator is important because its words can affect what the agent does.
 - No global system-prompt changes, account impersonation or attempts to hide the integration. Authentication and use of the installed agents remain subject to each vendor's terms. This project does not certify account eligibility or compatibility with future releases.
 
@@ -95,10 +113,11 @@ A phone connected to the same host and using that provider should see the host's
 
 ```sh
 npm test
+npm run stress:context
 npm run smoke:codex
 ```
 
-The first command runs deterministic tests, including synthetic peers for all three protocols. The second requires a local `codex` binary. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. No live provider, cloud translator or mobile acceptance test is claimed.
+The first command runs deterministic tests, including synthetic peers for all three protocols. The offline stress test interleaves two sessions and reopens the local store. The Codex smoke test requires a local `codex` binary. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. No live provider, cloud translator or mobile acceptance test is claimed.
 
 ## Credits
 

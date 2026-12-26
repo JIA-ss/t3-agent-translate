@@ -23,6 +23,15 @@ if (process.argv[2] !== 'doctor' || !Object.hasOwn(commands, provider)) {
       '| model language:',
       parsed.modelLanguage
     );
+    if (parsed.context) {
+      console.log(
+        'Original chat history:',
+        parsed.context.stateDir ? 'private local SQLite' : 'in memory',
+        '| trim at:',
+        parsed.context.maxChars,
+        'character units'
+      );
+    } else console.log('Original chat history: off');
     console.log('T3 Command:', fileURLToPath(new URL(commands[provider], import.meta.url)));
   } catch {
     console.error('Check failed:', step + '. See config.example.json and README.');

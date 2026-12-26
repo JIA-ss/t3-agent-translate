@@ -5,10 +5,10 @@ import { createAntigravity } from '../src/antigravity.mjs';
 
 function makeRecorder(map = {}, options = {}) {
   const calls = [];
-  async function translate(text, direction) {
-    calls.push({ text, direction });
+  async function translate(text, direction, meta) {
+    calls.push({ text, direction, meta });
     if (options.onCall) {
-      return options.onCall(text, direction, calls.length);
+      return options.onCall(text, direction, calls.length, meta);
     }
     const key = `${direction}:${text}`;
     if (Object.prototype.hasOwnProperty.call(map, key)) {
@@ -54,7 +54,7 @@ test('input translates ordinary user text in session/prompt and preserves protoc
 
   const out = await adapter.input(msg);
   assert.equal(out, msg);
-  assert.deepEqual(calls, [{ text: '你好世界', direction: 'in' }]);
+  assert.deepEqual(calls, [{ text: '你好世界', direction: 'in', meta: { sessionId: 'sess_1' } }]);
   assert.equal(out.params.prompt[0].text, '  Hello world\n');
   assert.equal(out.params.idempotencyKey, 'idem_1');
   assert.deepEqual(out.params._meta, { traceId: 't_1' });
@@ -101,7 +101,7 @@ test('input preserves T3 wrapper instructions without sending them to translate'
   };
 
   const out = await adapter.input(msg);
-  assert.deepEqual(calls, [{ text: '请修复测试', direction: 'in' }]);
+  assert.deepEqual(calls, [{ text: '请修复测试', direction: 'in', meta: { sessionId: 'sess_wrap' } }]);
   assert.equal(out.params.prompt[0].text, `${header}Please fix the tests${footer}`);
 });
 
@@ -125,7 +125,7 @@ test('input preserves orchestration wrapper and runtime_info placed inside user_
   };
 
   const out = await adapter.input(msg);
-  assert.deepEqual(calls, [{ text: '查看日志', direction: 'in' }]);
+  assert.deepEqual(calls, [{ text: '查看日志', direction: 'in', meta: { sessionId: 'sess_orch' } }]);
   assert.equal(out.params.prompt[0].text, `${header}Check the logs${innerRuntime}${close}`);
 });
 
@@ -145,7 +145,7 @@ test('input preserves trailing runtime_info on subsequent untagged turns', async
   };
 
   const out = await adapter.input(msg);
-  assert.deepEqual(calls, [{ text: '继续排查', direction: 'in' }]);
+  assert.deepEqual(calls, [{ text: '继续排查', direction: 'in', meta: { sessionId: 'sess_rt' } }]);
   assert.equal(out.params.prompt[0].text, `Keep investigating${suffix}`);
 });
 
@@ -785,4 +785,377 @@ test('output deduplicates concurrent identical chunk translations', async () => 
   assert.equal(r1.params.update.content.text, 'ZH(Hello)');
   assert.equal(r2.params.update.content.text, 'ZH(Hello)');
   assert.equal(count, 1);
+});
+
+test('passes sessionId: undefined when missing and never collides with a literal __default__ session', async () => {
+  const { translate, calls } = makeRecorder({
+    'in:你好': 'Hello',
+    'out:Done.': '完成。',
+  });
+  const adapter = createAntigravity({ translate, failureText: '[翻译失败]' });
+
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/prompt',
+    params: { prompt: [{ type: 'text', text: '你好' }] },
+  });
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: '   ', prompt: [{ type: 'text', text: '你好' }] },
+  });
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'session/prompt',
+    params: { sessionId: '__default__', prompt: [{ type: 'text', text: '你好' }] },
+  });
+
+  // Unnamed output without sessionId never shares cache with another ID-less update or literal __default__.
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm1',
+        content: { type: 'text', text: 'Done.' },
+      },
+    },
+  });
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm1',
+        content: { type: 'text', text: 'Done.' },
+      },
+    },
+  });
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: '__default__',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm1',
+        content: { type: 'text', text: 'Done.' },
+      },
+    },
+  });
+
+  assert.deepEqual(calls, [
+    { text: '你好', direction: 'in', meta: { sessionId: undefined } },
+    { text: '你好', direction: 'in', meta: { sessionId: undefined } },
+    { text: '你好', direction: 'in', meta: { sessionId: '__default__' } },
+    { text: 'Done.', direction: 'out', meta: { sessionId: undefined } },
+    { text: 'Done.', direction: 'out', meta: { sessionId: undefined } },
+    { text: 'Done.', direction: 'out', meta: { sessionId: '__default__' } },
+  ]);
+});
+
+test('marks session/load and session/resume outputs as replay until matching RPC finishes', async () => {
+  const { translate, calls } = makeRecorder({
+    'out:Replayed': '回放',
+    'out:Live': '实时',
+    'out:Other': '其他',
+    'out:NoId': '无ID',
+  });
+  const adapter = createAntigravity({ translate, failureText: '[翻译失败]' });
+
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 41,
+    method: 'session/load',
+    params: { sessionId: 'sess_r' },
+  });
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 42,
+    method: 'session/resume',
+    params: { sessionId: 'sess_r' },
+  });
+
+  // Notification without id does not leave another session stuck in replay mode.
+  await adapter.input({
+    jsonrpc: '2.0',
+    method: 'session/load',
+    params: { sessionId: 'sess_noid_rpc' },
+  });
+
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_r',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'mr1',
+        content: { type: 'text', text: 'Replayed' },
+      },
+    },
+  });
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_other',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'mo1',
+        content: { type: 'text', text: 'Other' },
+      },
+    },
+  });
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'mn1',
+        content: { type: 'text', text: 'NoId' },
+      },
+    },
+  });
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_noid_rpc',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'mr_noid',
+        content: { type: 'text', text: 'Live' },
+      },
+    },
+  });
+
+  // Closing only one overlapping replay RPC keeps replay active until the second ends.
+  await adapter.output({ jsonrpc: '2.0', id: 41, result: {} });
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_r',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'mr2',
+        content: { type: 'text', text: 'Replayed' },
+      },
+    },
+  });
+
+  // Error response ends the second replay RPC.
+  await adapter.output({ jsonrpc: '2.0', id: 42, error: { code: -32000, message: 'aborted' } });
+  await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_r',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'mr3',
+        content: { type: 'text', text: 'Live' },
+      },
+    },
+  });
+
+  assert.deepEqual(calls, [
+    { text: 'Replayed', direction: 'out', meta: { sessionId: 'sess_r', replay: true } },
+    { text: 'Other', direction: 'out', meta: { sessionId: 'sess_other' } },
+    { text: 'NoId', direction: 'out', meta: { sessionId: undefined } },
+    { text: 'Live', direction: 'out', meta: { sessionId: 'sess_noid_rpc' } },
+    { text: 'Replayed', direction: 'out', meta: { sessionId: 'sess_r', replay: true } },
+    { text: 'Live', direction: 'out', meta: { sessionId: 'sess_r' } },
+  ]);
+});
+
+test('ID-less prompt failure suppression does not bleed into named sessions', async () => {
+  const adapter = createAntigravity({
+    failureText: '[翻译失败]',
+    translate: async (text, direction, meta) => {
+      if (direction === 'in') return 'hi';
+      if (meta.sessionId === undefined && text === 'bad') throw new Error('boom');
+      return `ZH(${text})`;
+    },
+  });
+
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 200,
+    method: 'session/prompt',
+    params: { prompt: [{ type: 'text', text: '你好' }] },
+  });
+  const fail = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'bad' } },
+    },
+  });
+  assert.equal(fail.params.update.content.text, '[翻译失败]');
+
+  // Named session (even literal __default__) is unaffected.
+  const ok = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: '__default__',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'bad' } },
+    },
+  });
+  assert.equal(ok.params.update.content.text, 'ZH(bad)');
+
+  // Prompt RPC response ends the ID-less failure boundary.
+  await adapter.output({ jsonrpc: '2.0', id: 200, result: {} });
+  const recovered = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'good' } },
+    },
+  });
+  assert.equal(recovered.params.update.content.text, 'ZH(good)');
+});
+
+test('re-translates identical sentence in a new turn for both unnamed and named messages', async () => {
+  let outCount = 0;
+  const { translate, calls } = makeRecorder(
+    {},
+    {
+      onCall: async (text, direction) => {
+        if (direction === 'in') return `EN(${text})`;
+        outCount += 1;
+        return `ZH${outCount}(${text})`;
+      },
+    }
+  );
+  const adapter = createAntigravity({ translate, failureText: '[翻译失败]' });
+
+  // Turn 1 (unnamed)
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'session/prompt',
+    params: { sessionId: 'sess_ctx', prompt: [{ type: 'text', text: '第一轮' }] },
+  });
+  const t1u = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_ctx',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } },
+    },
+  });
+  // Turn 1 (named)
+  const t1n = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_ctx',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'same_id',
+        content: { type: 'text', text: 'Done.' },
+      },
+    },
+  });
+  await adapter.output({ jsonrpc: '2.0', id: 1, result: { stopReason: 'end_turn' } });
+
+  // Turn 2 (different prompt context, same sentence)
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'session/prompt',
+    params: { sessionId: 'sess_ctx', prompt: [{ type: 'text', text: '第二轮' }] },
+  });
+  const t2u = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_ctx',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } },
+    },
+  });
+  const t2n = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_ctx',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'same_id',
+        content: { type: 'text', text: 'Done.' },
+      },
+    },
+  });
+
+  assert.equal(t1u.params.update.content.text, 'ZH1(Done.)');
+  assert.equal(t1n.params.update.content.text, 'ZH2(Done.)');
+  assert.equal(t2u.params.update.content.text, 'ZH3(Done.)');
+  assert.equal(t2n.params.update.content.text, 'ZH4(Done.)');
+  assert.equal(calls.filter((c) => c.direction === 'out').length, 4);
+});
+
+test('does not coalesce an in-flight replay call with a live call after replay ends', async () => {
+  const gates = [];
+  const calls = [];
+  const adapter = createAntigravity({
+    failureText: '[翻译失败]',
+    translate: async (text, direction, meta) => {
+      calls.push({ text, direction, meta });
+      await new Promise((resolve) => {
+        gates.push(resolve);
+      });
+      return meta.replay ? `REPLAY(${text})` : `LIVE(${text})`;
+    },
+  });
+
+  await adapter.input({
+    jsonrpc: '2.0',
+    id: 77,
+    method: 'session/load',
+    params: { sessionId: 'sess_race' },
+  });
+
+  const pReplay = adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_race',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm_race',
+        content: { type: 'text', text: 'Same' },
+      },
+    },
+  });
+  await adapter.output({ jsonrpc: '2.0', id: 77, result: {} });
+  const pLive = adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_race',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'm_race',
+        content: { type: 'text', text: 'Same' },
+      },
+    },
+  });
+
+  for (const resolve of gates) resolve();
+  const [rReplay, rLive] = await Promise.all([pReplay, pLive]);
+  assert.equal(rReplay.params.update.content.text, 'REPLAY(Same)');
+  assert.equal(rLive.params.update.content.text, 'LIVE(Same)');
+  assert.deepEqual(calls, [
+    { text: 'Same', direction: 'out', meta: { sessionId: 'sess_race', replay: true } },
+    { text: 'Same', direction: 'out', meta: { sessionId: 'sess_race' } },
+  ]);
 });

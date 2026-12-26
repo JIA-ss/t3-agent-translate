@@ -41,6 +41,8 @@ const MAX_SESSIONS = 12;
 const MAX_MESSAGES_PER_SESSION = 8;
 const MAX_CACHE_ENTRIES_PER_MESSAGE = 8;
 const MAX_PENDING_PROMPTS = 500;
+const MAX_PENDING_REPLAYS = 100;
+const UNSCOPED_SESSION = Symbol('unscoped');
 
 const LEADING_INSTRUCTION_TAGS = ['t3_code_instructions', 't3_code_orchestration_instructions'];
 
@@ -71,6 +73,18 @@ const TURN_BOUNDARY_UPDATES = new Set([
 
 function isPlainObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readSessionId(params) {
+  if (isPlainObject(params) && typeof params.sessionId === 'string' && params.sessionId.trim().length > 0) {
+    return params.sessionId;
+  }
+  return undefined;
+}
+
+function rpcIdKey(id) {
+  if (id === undefined || id === null) return undefined;
+  return typeof id === 'string' ? `s:${id}` : `n:${String(id)}`;
 }
 
 function lruGet(map, key) {
@@ -301,11 +315,12 @@ function createMessageState() {
   return {
     cache: new Map(), // coreText -> translatedCore
     mergedCache: new Map(), // accumulated rawStream -> translatedStream
-    inFlight: new Map(), // coreText -> Promise<string>
+    inFlight: new Map(), // scope+mode+coreText -> Promise<string>
     rawStream: '',
     translatedStream: '',
     streamCanReplayMerged: true,
     failed: false,
+    epoch: 0,
   };
 }
 
@@ -323,11 +338,19 @@ function resetStreamState(msgState) {
   msgState.failed = false;
 }
 
+function resetTurnState(msgState) {
+  resetStreamState(msgState);
+  msgState.cache.clear();
+  msgState.mergedCache.clear();
+  msgState.inFlight.clear();
+  msgState.epoch += 1;
+}
+
 /**
  * Creates a bidirectional ACP v1/v2 message translator for local Antigravity.
  *
  * @param {object} options
- * @param {(text: string, direction: 'in' | 'out') => Promise<string>} options.translate
+ * @param {(text: string, direction: 'in' | 'out', context: { sessionId: string | undefined, replay?: true }) => Promise<string>} options.translate
  * @param {string} [options.failureText]
  * @returns {{ input(msg: unknown): Promise<unknown>, output(msg: unknown): Promise<unknown> }}
  */
@@ -339,14 +362,16 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     throw new TypeError('failureText must be a non-empty string');
   }
 
-  const sessions = new Map(); // sessionId -> sessionState
-  const pendingPrompts = new Map(); // rpcIdKey -> sessionId
+  const sessions = new Map(); // sessionId | UNSCOPED_SESSION -> sessionState
+  const pendingPrompts = new Map(); // rpcIdKey -> sessionId | UNSCOPED_SESSION
+  const pendingReplays = new Map(); // rpcIdKey -> sessionId
+  const activeReplaysBySession = new Map(); // sessionId -> Set<rpcIdKey>
 
-  function getSession(sessionId) {
-    let state = lruGet(sessions, sessionId);
+  function getSession(sessionKey) {
+    let state = lruGet(sessions, sessionKey);
     if (!state) {
       state = createSessionState();
-      lruSet(sessions, sessionId, state, MAX_SESSIONS);
+      lruSet(sessions, sessionKey, state, MAX_SESSIONS);
     }
     return state;
   }
@@ -361,8 +386,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     return state;
   }
 
-  function clearSessionFailures(sessionId) {
-    const session = lruGet(sessions, sessionId);
+  function clearSessionFailures(sessionKey) {
+    const session = lruGet(sessions, sessionKey);
     if (!session) return;
     resetStreamState(session.unnamed);
     for (const msgState of session.messages.values()) {
@@ -370,62 +395,143 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
   }
 
-  function recordPendingPrompt(id, sessionId) {
-    if (id === undefined || id === null) return;
-    const key = typeof id === 'string' ? `s:${id}` : `n:${String(id)}`;
-    lruSet(pendingPrompts, key, sessionId, MAX_PENDING_PROMPTS);
+  function clearSessionTurn(sessionKey) {
+    const session = lruGet(sessions, sessionKey);
+    if (!session) return;
+    resetTurnState(session.unnamed);
+    session.messages.clear();
   }
 
-  function consumePendingPrompt(id) {
-    if (id === undefined || id === null) return undefined;
-    const key = typeof id === 'string' ? `s:${id}` : `n:${String(id)}`;
-    const sessionId = pendingPrompts.get(key);
+  function removeActiveReplayKey(sessionId, key) {
+    const keys = activeReplaysBySession.get(sessionId);
+    if (!keys) return;
+    keys.delete(key);
+    if (keys.size === 0) {
+      activeReplaysBySession.delete(sessionId);
+    }
+  }
+
+  function recordPendingReplay(id, sessionId) {
+    const key = rpcIdKey(id);
+    if (key === undefined || sessionId === undefined) return;
+    if (pendingReplays.has(key)) {
+      removeActiveReplayKey(pendingReplays.get(key), key);
+      pendingReplays.delete(key);
+    } else if (pendingReplays.size >= MAX_PENDING_REPLAYS) {
+      const oldestKey = pendingReplays.keys().next().value;
+      removeActiveReplayKey(pendingReplays.get(oldestKey), oldestKey);
+      pendingReplays.delete(oldestKey);
+    }
+    pendingReplays.set(key, sessionId);
+    let keys = activeReplaysBySession.get(sessionId);
+    if (!keys) {
+      keys = new Set();
+      activeReplaysBySession.set(sessionId, keys);
+    }
+    keys.add(key);
+  }
+
+  function consumePendingReplay(id) {
+    const key = rpcIdKey(id);
+    if (key === undefined) return undefined;
+    const sessionId = pendingReplays.get(key);
     if (sessionId !== undefined) {
-      pendingPrompts.delete(key);
+      pendingReplays.delete(key);
+      removeActiveReplayKey(sessionId, key);
     }
     return sessionId;
   }
 
-  async function translateCoreIn(core) {
-    const result = await translate(core, 'in');
+  function isReplayingSession(sessionId) {
+    if (sessionId === undefined) return false;
+    const keys = activeReplaysBySession.get(sessionId);
+    return keys !== undefined && keys.size > 0;
+  }
+
+  function recordPendingPrompt(id, sessionKey) {
+    const key = rpcIdKey(id);
+    if (key === undefined) return;
+    if (pendingReplays.has(key)) {
+      removeActiveReplayKey(pendingReplays.get(key), key);
+      pendingReplays.delete(key);
+    }
+    lruSet(pendingPrompts, key, sessionKey, MAX_PENDING_PROMPTS);
+  }
+
+  function consumePendingPrompt(id) {
+    const key = rpcIdKey(id);
+    if (key === undefined) return undefined;
+    const sessionKey = pendingPrompts.get(key);
+    if (sessionKey !== undefined) {
+      pendingPrompts.delete(key);
+    }
+    return sessionKey;
+  }
+
+  async function translateCoreIn(core, sessionId) {
+    const result = await translate(core, 'in', { sessionId });
     if (typeof result !== 'string' || result.trim().length === 0) {
       throw new Error('Translator returned an invalid input translation');
     }
     return result.trim();
   }
 
-  async function translateCoreOutCached(msgState, core) {
-    const cached = lruGet(msgState.cache, core);
-    if (cached !== undefined) {
-      return { ok: true, text: cached };
+  async function translateCoreOutCached(msgState, core, sessionId, replay) {
+    const useCache = sessionId !== undefined;
+    if (useCache) {
+      const cached = lruGet(msgState.cache, core);
+      if (cached !== undefined) {
+        return { ok: true, text: cached };
+      }
     }
 
-    let pending = msgState.inFlight.get(core);
+    const startEpoch = msgState.epoch;
+    const options = replay ? { sessionId, replay: true } : { sessionId };
+
+    if (!useCache) {
+      try {
+        const result = await translate(core, 'out', options);
+        if (typeof result !== 'string' || result.trim().length === 0) {
+          throw new Error('Translator returned an invalid output translation');
+        }
+        return { ok: true, text: result.trim() };
+      } catch {
+        return { ok: false, text: failureText };
+      }
+    }
+
+    const inFlightKey = `${replay ? 'r' : 'l'}\0${core}`;
+    let pending = msgState.inFlight.get(inFlightKey);
     if (!pending) {
       pending = (async () => {
-        const result = await translate(core, 'out');
+        const result = await translate(core, 'out', options);
         if (typeof result !== 'string' || result.trim().length === 0) {
           throw new Error('Translator returned an invalid output translation');
         }
         return result.trim();
       })();
-      msgState.inFlight.set(core, pending);
+      msgState.inFlight.set(inFlightKey, pending);
     }
 
     try {
       const translated = await pending;
-      lruSet(msgState.cache, core, translated, MAX_CACHE_ENTRIES_PER_MESSAGE);
+      if (msgState.epoch === startEpoch) {
+        lruSet(msgState.cache, core, translated, MAX_CACHE_ENTRIES_PER_MESSAGE);
+      }
       return { ok: true, text: translated };
     } catch {
       return { ok: false, text: failureText };
     } finally {
-      if (msgState.inFlight.get(core) === pending) {
-        msgState.inFlight.delete(core);
+      if (msgState.inFlight.get(inFlightKey) === pending) {
+        msgState.inFlight.delete(inFlightKey);
       }
     }
   }
 
-  async function translateOutputTextBlock(msgState, rawText, { isChunk }) {
+  async function translateOutputTextBlock(msgState, rawText, { isChunk, sessionId, replay }) {
+    const useCache = sessionId !== undefined;
+    const startEpoch = msgState.epoch;
+
     if (typeof rawText !== 'string') {
       msgState.streamCanReplayMerged = false;
       msgState.failed = true;
@@ -433,7 +539,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
 
     if (rawText.trim().length === 0) {
-      if (isChunk) {
+      if (isChunk && useCache) {
         msgState.rawStream += rawText;
         msgState.translatedStream += rawText;
         if (msgState.streamCanReplayMerged && msgState.rawStream.length > 0) {
@@ -449,15 +555,17 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
 
     const { lead, core, trail } = splitWhitespace(rawText);
-    const res = await translateCoreOutCached(msgState, core);
+    const res = await translateCoreOutCached(msgState, core, sessionId, replay);
     if (!res.ok) {
-      msgState.streamCanReplayMerged = false;
-      msgState.failed = true;
+      if (msgState.epoch === startEpoch) {
+        msgState.streamCanReplayMerged = false;
+        msgState.failed = true;
+      }
       return failureText;
     }
 
     const fullTranslated = lead + res.text + trail;
-    if (isChunk) {
+    if (isChunk && useCache && msgState.epoch === startEpoch) {
       if (msgState.rawStream.length + rawText.length > 32000) resetStreamState(msgState);
       msgState.rawStream += rawText;
       msgState.translatedStream += fullTranslated;
@@ -479,14 +587,10 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
 
     if (msg.method === 'session/load' || msg.method === 'session/resume') {
-      const sessionId =
-        isPlainObject(msg.params) &&
-        typeof msg.params.sessionId === 'string' &&
-        msg.params.sessionId.length > 0
-          ? msg.params.sessionId
-          : null;
-      if (sessionId !== null) {
+      const sessionId = readSessionId(msg.params);
+      if (sessionId !== undefined) {
         clearSessionFailures(sessionId);
+        recordPendingReplay(msg.id, sessionId);
       }
       return msg;
     }
@@ -499,10 +603,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       throw new Error('Invalid session/prompt params: expected params.prompt array');
     }
 
-    const sessionId =
-      typeof msg.params.sessionId === 'string' && msg.params.sessionId.length > 0
-        ? msg.params.sessionId
-        : '__default__';
+    const sessionId = readSessionId(msg.params);
+    const sessionKey = sessionId ?? UNSCOPED_SESSION;
 
     const prompt = msg.params.prompt;
     const translatedTexts = new Array(prompt.length);
@@ -530,7 +632,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       }
 
       const { lead, core, trail } = splitWhitespace(userText);
-      const translatedCore = await translateCoreIn(core);
+      const translatedCore = await translateCoreIn(core, sessionId);
       translatedTexts[i] = prefix + lead + translatedCore + trail + suffix;
     }
 
@@ -538,10 +640,11 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       prompt[i].text = translatedTexts[i];
     }
 
-    // A new prompt starts a new unnamed assistant turn for this session.
-    const session = getSession(sessionId);
-    resetStreamState(session.unnamed);
-    recordPendingPrompt(msg.id, sessionId);
+    // A new prompt starts a new turn for this session.
+    const session = getSession(sessionKey);
+    resetTurnState(session.unnamed);
+    session.messages.clear();
+    recordPendingPrompt(msg.id, sessionKey);
 
     return msg;
   }
@@ -551,12 +654,15 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       return msg;
     }
 
-    // JSON-RPC response for a tracked `session/prompt` ends any unnamed stream.
+    // JSON-RPC response ends tracked `session/prompt` turns and `session/load`/`session/resume` replays.
     if (msg.method === undefined && ('result' in msg || 'error' in msg)) {
-      const sessionId = consumePendingPrompt(msg.id);
-      if (sessionId !== undefined) {
-        const session = lruGet(sessions, sessionId);
-        if (session) resetStreamState(session.unnamed);
+      const promptSessionKey = consumePendingPrompt(msg.id);
+      if (promptSessionKey !== undefined) {
+        clearSessionTurn(promptSessionKey);
+      }
+      const replaySessionId = consumePendingReplay(msg.id);
+      if (replaySessionId !== undefined && !isReplayingSession(replaySessionId)) {
+        clearSessionTurn(replaySessionId);
       }
       return msg;
     }
@@ -568,16 +674,20 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       return msg;
     }
 
-    const sessionId =
-      typeof msg.params.sessionId === 'string' && msg.params.sessionId.length > 0
-        ? msg.params.sessionId
-        : '__default__';
+    const sessionId = readSessionId(msg.params);
+    const sessionKey = sessionId ?? UNSCOPED_SESSION;
+    const replay = isReplayingSession(sessionId);
     const update = msg.params.update;
     const kind = update.sessionUpdate;
 
     if (TURN_BOUNDARY_UPDATES.has(kind) || (kind === 'state_update' && update.state === 'idle')) {
-      const session = lruGet(sessions, sessionId);
-      if (session) resetStreamState(session.unnamed);
+      const session = lruGet(sessions, sessionKey);
+      if (session) {
+        resetTurnState(session.unnamed);
+        if (kind === 'state_update' && update.state === 'idle') {
+          session.messages.clear();
+        }
+      }
       return msg;
     }
 
@@ -587,8 +697,9 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
 
     const messageId =
       typeof update.messageId === 'string' && update.messageId.length > 0 ? update.messageId : null;
-    const session = getSession(sessionId);
+    const session = getSession(sessionKey);
     const msgState = getMessageState(session, messageId);
+    const useCache = sessionId !== undefined;
 
     if (kind === 'agent_message_chunk') {
       const content = update.content;
@@ -604,7 +715,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         return null;
       }
 
-      if (typeof content.text === 'string') {
+      if (useCache && typeof content.text === 'string') {
         const mergedHit = lruGet(msgState.mergedCache, content.text);
         if (mergedHit !== undefined) {
           content.text = mergedHit;
@@ -614,6 +725,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
 
       content.text = await translateOutputTextBlock(msgState, content.text, {
         isChunk: true,
+        sessionId,
+        replay,
       });
       return msg;
     }
@@ -624,7 +737,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       return msg;
     }
     if (update.content === null) {
-      resetStreamState(msgState);
+      resetTurnState(msgState);
       return msg;
     }
     if (!Array.isArray(update.content)) {
@@ -632,12 +745,13 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
 
     if (update.content.length === 0) {
-      resetStreamState(msgState);
+      resetTurnState(msgState);
       return msg;
     }
 
     // Replay shortcut: single text block matching accumulated streamed chunks.
     if (
+      useCache &&
       update.content.length === 1 &&
       isPlainObject(update.content[0]) &&
       update.content[0].type === 'text' &&
@@ -652,7 +766,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
 
     // An upsert replaces previously accumulated message content.
-    resetStreamState(msgState);
+    resetTurnState(msgState);
 
     let failedAny = false;
     for (let i = 0; i < update.content.length; i += 1) {
@@ -663,6 +777,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       const prevFailed = msgState.failed;
       block.text = await translateOutputTextBlock(msgState, block.text, {
         isChunk: false,
+        sessionId,
+        replay,
       });
       if (msgState.failed && !prevFailed) {
         failedAny = true;

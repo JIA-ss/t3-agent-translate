@@ -45,10 +45,11 @@ export function createCodex({ translate, failureText }) {
   const sent = new Map();
   const lookups = new Map();
   const streams = new Map();
-  const safe = async (text) => {
+  const seenItems = new Map();
+  const safe = async (text, sessionId, meta) => {
     if (!text) return text;
     try {
-      return await translate(text, 'out');
+      return await translate(text, 'out', { sessionId, ...meta });
     } catch {
       return failureText;
     }
@@ -59,10 +60,11 @@ export function createCodex({ translate, failureText }) {
     if (turns.has(method)) {
       if (!Array.isArray(p?.input) || p.input.length > 128) throw new Error('Unsupported input');
       const mask = p.input.map(validate);
+      const sessionId = !p.turnTrigger || p.turnTrigger === 'user' ? p.threadId : undefined;
       const parts = [];
       for (let i = 0; i < p.input.length; i++) {
         const part = p.input[i];
-        parts.push(mask[i] ? await translate(part.text, 'in') : part.text);
+        parts.push(mask[i] ? await translate(part.text, 'in', { sessionId }) : part.text);
       }
       p.input.forEach((part, i) => {
         if (!mask[i]) return;
@@ -74,14 +76,27 @@ export function createCodex({ translate, failureText }) {
     return message;
   }
 
-  async function item(it, threadId) {
-    if (chatTypes.has(it?.type) && typeof it.text === 'string') it.text = await safe(it.text);
+  async function item(it, threadId, replay = false) {
+    if (chatTypes.has(it?.type) && typeof it.text === 'string' && it.text) {
+      const k = it.id && threadId ? key(threadId, it.id) : undefined;
+      const cached = k && seenItems.get(k);
+      const text = it.text;
+      if (cached?.text === text) it.text = cached.display;
+      else {
+        it.text = await safe(text, it.type === 'agentMessage' ? threadId : undefined, {
+          replay,
+          eventId: it.id,
+        });
+        if (k && it.text !== failureText) boundedSet(seenItems, k, { text, display: it.text });
+      }
+    }
     if (it?.type === 'userMessage' && Array.isArray(it.content)) {
       for (const part of it.content) {
         if (part?.type !== 'text' || typeof part.text !== 'string') continue;
         const original = sent.get(key(threadId, part.text));
         if (original != null) part.text = original;
-        else if (!/^\s*(?:<external_|\[T3 Code:)/.test(part.text)) part.text = await safe(part.text);
+        else if (!/^\s*(?:<external_|\[T3 Code:)/.test(part.text))
+          part.text = await safe(part.text, threadId, { replay: true });
       }
     }
   }
@@ -91,14 +106,19 @@ export function createCodex({ translate, failureText }) {
     if (method === undefined && lookups.has(id)) {
       const ref = lookups.get(id);
       lookups.delete(id);
-      const threadId = result?.thread?.id ?? ref.threadId;
+      const threadId = result?.thread?.id ?? (ref.method === 'thread/fork' ? undefined : ref.threadId);
+      if (result && ref.method === 'thread/rollback') {
+        await translate.clear?.(threadId);
+        for (const map of [sent, seenItems])
+          for (const k of map.keys()) if (JSON.parse(k)[0] === threadId) map.delete(k);
+      }
       const entries = ref.method === 'thread/turns/list' ? result?.data : result?.thread?.turns;
       const items = ref.method === 'thread/items/list' ? result?.data : [];
       if (Array.isArray(entries))
         for (const turn of entries) {
-          if (Array.isArray(turn.items)) for (const it of turn.items) await item(it, threadId);
+          if (Array.isArray(turn.items)) for (const it of turn.items) await item(it, threadId, true);
         }
-      if (Array.isArray(items)) for (const it of items) await item(it, threadId);
+      if (Array.isArray(items)) for (const it of items) await item(it, threadId, true);
     }
     if (!p) return message;
     if (deltas.has(method)) {
@@ -123,7 +143,9 @@ export function createCodex({ translate, failureText }) {
       if ((chunk.match(/^(?: {0,3})(?:```|~~~)/gm) ?? []).length % 2 !== 0) return null;
       state.buffer = state.buffer.slice(end + 2);
       state.received += chunk;
-      p.delta = await safe(chunk);
+      p.delta = await safe(chunk, method === 'item/agentMessage/delta' ? p.threadId : undefined, {
+        eventId: p.itemId + ':' + state.received.length,
+      });
       state.rendered += p.delta;
       return message;
     }
@@ -138,13 +160,22 @@ export function createCodex({ translate, failureText }) {
         typeof it.text === 'string' &&
         it.text.startsWith(state.received)
       ) {
-        it.text = state.rendered + (await safe(it.text.slice(state.received.length)));
-      } else await item(it, p.threadId);
+        const text = it.text;
+        it.text =
+          state.rendered +
+          (await safe(
+            text.slice(state.received.length),
+            it.type === 'agentMessage' ? p.threadId : undefined,
+            { eventId: it.id }
+          ));
+        if (it.id && p.threadId && !it.text.includes(failureText))
+          boundedSet(seenItems, key(p.threadId, it.id), { text, display: it.text });
+      } else await item(it, p.threadId, method === 'item/started');
     }
     if (method === 'turn/completed' || method === 'turn/started') {
       if (method === 'turn/completed')
         for (const [k, v] of streams) if (v.turn === p.turn?.id) streams.delete(k);
-      if (Array.isArray(p.turn?.items)) for (const it of p.turn.items) await item(it, p.threadId);
+      if (Array.isArray(p.turn?.items)) for (const it of p.turn.items) await item(it, p.threadId, true);
     }
     return message;
   }

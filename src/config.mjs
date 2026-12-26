@@ -12,6 +12,17 @@ export const languages = Object.freeze({
   pt: 'Portuguese',
   ru: 'Russian',
 });
+function historyOptions(value) {
+  if (value === undefined || value === false) return null;
+  if (value !== true && (!value || typeof value !== 'object' || Array.isArray(value)))
+    throw Error('invalid context');
+  const { maxChars = 12000, stateDir } = value;
+  if (!Number.isInteger(maxChars) || maxChars < 1024 || maxChars > 250000) throw Error('invalid maxChars');
+  if (stateDir !== undefined && (typeof stateDir !== 'string' || !path.isAbsolute(stateDir)))
+    throw Error('use an absolute stateDir');
+  return { maxChars, stateDir };
+}
+
 export function translatorSettings(value, key) {
   if (!value || !value.baseUrl || typeof value.model !== 'string' || !value.model.trim())
     throw new Error('translator not configured');
@@ -39,6 +50,7 @@ export function translatorSettings(value, key) {
   url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions';
   return {
     url: url.toString(),
+    context: historyOptions(value.context),
     key,
     model,
     modelLanguage,

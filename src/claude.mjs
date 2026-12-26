@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 const DEFAULT_FAILURE_TEXT = '[Translation failed]';
+const MAX_TURN_SESSIONS = 16;
+const UNSCOPED_SESSION = Symbol('unscoped');
 
 const SYSTEM_TAG_NAMES = new Set([
   'system-reminder',
@@ -85,6 +87,19 @@ function scopeKeyFor(msg) {
   return typeof msg.parent_tool_use_id === 'string' ? msg.parent_tool_use_id : '';
 }
 
+function hasParentToolUse(msg) {
+  return (
+    msg.parent_tool_use_id !== undefined && msg.parent_tool_use_id !== null && msg.parent_tool_use_id !== ''
+  );
+}
+
+function readSessionId(msg) {
+  if (isPlainObject(msg) && typeof msg.session_id === 'string' && msg.session_id.trim().length > 0) {
+    return msg.session_id;
+  }
+  return undefined;
+}
+
 function isPassThroughUserEnvelope(msg) {
   if (msg.isSynthetic === true || msg.isReplay === true || msg.isMeta === true) {
     return true;
@@ -128,17 +143,55 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
   // content_block_stop events are dropped cleanly without cross-scope collisions.
   const hiddenTextBlocks = new Map();
 
-  // Per-turn cache of successful assistant translations keyed by message
-  // identity + source text to avoid duplicate translator calls on SDK replays.
-  const assistantReplayCache = new Map();
+  // Current process session announced by `system/init`. Used as fallback for
+  // messages missing `session_id` until a conflicting top-level session appears.
+  let initSessionId = undefined;
+  let firstInput = true;
+  let unbound = null;
 
-  // Text blocks from the most recent top-level assistant message in the current
-  // turn, used to reuse exact translations for matching result.result bodies.
-  let lastTopLevelAssistantBlocks = [];
+  // Per-session turn caches so different sessions or ID-less messages never
+  // reuse each other's assistant or result translations.
+  const turnStates = new Map();
 
-  function resetTurnCaches() {
-    assistantReplayCache.clear();
-    lastTopLevelAssistantBlocks = [];
+  function getTurnState(sessionKey) {
+    let state = turnStates.get(sessionKey);
+    if (state) {
+      turnStates.delete(sessionKey);
+      turnStates.set(sessionKey, state);
+      return state;
+    }
+    state = {
+      assistantReplayCache: new Map(),
+      lastTopLevelAssistantBlocks: [],
+      epoch: 0,
+    };
+    if (turnStates.size >= MAX_TURN_SESSIONS) {
+      turnStates.delete(turnStates.keys().next().value);
+    }
+    turnStates.set(sessionKey, state);
+    return state;
+  }
+
+  function resetTurnCaches(sessionKey) {
+    const state = turnStates.get(sessionKey);
+    if (!state) return;
+    state.assistantReplayCache.clear();
+    state.lastTopLevelAssistantBlocks = [];
+    state.epoch += 1;
+  }
+
+  function resolveSessionId(msg) {
+    if (hasParentToolUse(msg)) {
+      return undefined;
+    }
+    const explicit = readSessionId(msg);
+    if (explicit !== undefined) {
+      if (initSessionId !== undefined && explicit !== initSessionId) {
+        initSessionId = undefined;
+      }
+      return explicit;
+    }
+    return initSessionId;
   }
 
   function getHiddenSet(scope) {
@@ -150,17 +203,20 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
     return set;
   }
 
-  async function translateStrict(text, direction) {
-    const result = await translate(text, direction);
+  async function translateStrict(text, direction, sessionId) {
+    const result =
+      unbound && sessionId === undefined
+        ? await unbound.translate(text)
+        : await translate(text, direction, { sessionId });
     if (typeof result !== 'string') {
       throw new TypeError(`translate(${direction}) must return a string`);
     }
     return result;
   }
 
-  async function translateOutputSafe(text) {
+  async function translateOutputSafe(text, sessionId) {
     try {
-      const result = await translate(text, 'out');
+      const result = await translate(text, 'out', { sessionId });
       if (typeof result !== 'string') {
         return { text: failureText, ok: false };
       }
@@ -170,25 +226,27 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
     }
   }
 
-  function lookupResultCache(sourceText) {
-    if (lastTopLevelAssistantBlocks.length === 0) return null;
+  function lookupResultCache(sessionKey, sourceText) {
+    const state = turnStates.get(sessionKey);
+    if (!state || state.lastTopLevelAssistantBlocks.length === 0) return null;
 
-    if (lastTopLevelAssistantBlocks.length === 1) {
-      const entry = lastTopLevelAssistantBlocks[0];
+    const blocks = state.lastTopLevelAssistantBlocks;
+    if (blocks.length === 1) {
+      const entry = blocks[0];
       return entry.ok && entry.source === sourceText ? entry.translated : null;
     }
 
-    const allOk = lastTopLevelAssistantBlocks.every((entry) => entry.ok);
+    const allOk = blocks.every((entry) => entry.ok);
     if (allOk) {
       for (const sep of ['\n\n', '\n', '']) {
-        if (lastTopLevelAssistantBlocks.map((entry) => entry.source).join(sep) === sourceText) {
-          return lastTopLevelAssistantBlocks.map((entry) => entry.translated).join(sep);
+        if (blocks.map((entry) => entry.source).join(sep) === sourceText) {
+          return blocks.map((entry) => entry.translated).join(sep);
         }
       }
     }
 
     // Fallback: match the final text block of the last top-level assistant message.
-    const last = lastTopLevelAssistantBlocks[lastTopLevelAssistantBlocks.length - 1];
+    const last = blocks[blocks.length - 1];
     if (last.ok && last.source === sourceText) {
       return last.translated;
     }
@@ -261,7 +319,15 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
     }
 
     const scope = scopeKeyFor(msg);
-    const isTopLevel = scope === '';
+    const isSubagent = hasParentToolUse(msg);
+    const isTopLevel = !isSubagent;
+    const sessionId = resolveSessionId(msg);
+    const cacheSessionKey = isSubagent
+      ? (readSessionId(msg) ?? UNSCOPED_SESSION)
+      : (sessionId ?? UNSCOPED_SESSION);
+    const canUseReplayCache = !isSubagent || typeof msg.parent_tool_use_id === 'string';
+    const turnState = getTurnState(cacheSessionKey);
+    const startEpoch = turnState.epoch;
     const msgId =
       typeof msg.message.id === 'string' ? msg.message.id : typeof msg.uuid === 'string' ? msg.uuid : null;
 
@@ -277,54 +343,58 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
         continue;
       }
 
-      const cacheKey = msgId !== null ? `${scope}\0${msgId}\0${source}` : null;
-      if (cacheKey !== null && assistantReplayCache.has(cacheKey)) {
-        const cached = assistantReplayCache.get(cacheKey);
+      const cacheKey = canUseReplayCache && msgId !== null ? `${scope}\0${msgId}\0${source}` : null;
+      if (cacheKey !== null && turnState.assistantReplayCache.has(cacheKey)) {
+        const cached = turnState.assistantReplayCache.get(cacheKey);
         block.text = cached;
         currentTextEntries.push({ source, translated: cached, ok: true });
         continue;
       }
 
-      const outcome = await translateOutputSafe(source);
+      const outcome = await translateOutputSafe(source, sessionId);
       block.text = outcome.text;
       currentTextEntries.push({ source, translated: outcome.text, ok: outcome.ok });
 
-      if (outcome.ok && cacheKey !== null) {
-        if (assistantReplayCache.size >= 128)
-          assistantReplayCache.delete(assistantReplayCache.keys().next().value);
-        assistantReplayCache.set(cacheKey, outcome.text);
+      if (outcome.ok && cacheKey !== null && turnState.epoch === startEpoch) {
+        if (turnState.assistantReplayCache.size >= 128) {
+          turnState.assistantReplayCache.delete(turnState.assistantReplayCache.keys().next().value);
+        }
+        turnState.assistantReplayCache.set(cacheKey, outcome.text);
       }
     }
 
-    if (isTopLevel && currentTextEntries.length > 0) {
-      lastTopLevelAssistantBlocks = currentTextEntries;
+    if (isTopLevel && currentTextEntries.length > 0 && turnState.epoch === startEpoch) {
+      turnState.lastTopLevelAssistantBlocks = currentTextEntries;
     }
 
     return msg;
   }
 
   async function handleResult(msg) {
-    const isTopLevel = scopeKeyFor(msg) === '';
+    const isSubagent = hasParentToolUse(msg);
+    const isTopLevel = !isSubagent;
+    const sessionId = resolveSessionId(msg);
+    const sessionKey = isSubagent ? undefined : (sessionId ?? UNSCOPED_SESSION);
     const isSuccessResult = (msg.subtype === undefined || msg.subtype === 'success') && msg.is_error !== true;
 
     if (isSuccessResult && typeof msg.result === 'string' && msg.result.trim() !== '') {
-      const cached = isTopLevel ? lookupResultCache(msg.result) : null;
+      const cached = isTopLevel ? lookupResultCache(sessionKey, msg.result) : null;
       if (cached !== null) {
         msg.result = cached;
       } else {
-        const outcome = await translateOutputSafe(msg.result);
+        const outcome = await translateOutputSafe(msg.result, sessionId);
         msg.result = outcome.text;
       }
     }
 
     if (isTopLevel) {
-      resetTurnCaches();
+      resetTurnCaches(sessionKey);
     }
 
     return msg;
   }
 
-  async function input(msg) {
+  async function translateInput(msg) {
     if (!isPlainObject(msg) || msg.type !== 'user') {
       return msg;
     }
@@ -341,6 +411,8 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
       throw new Error('Refusing to translate user message with attachments');
     }
 
+    unbound = firstInput && !initSessionId && !readSessionId(msg) ? translate.stageInitial?.() : null;
+    firstInput = false;
     const content = msg.message.content;
 
     if (typeof content === 'string') {
@@ -354,9 +426,10 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
       if (mode === 'reject') {
         throw new Error('Refusing to translate user message with unsafe system or command markup');
       }
-      const translated = await translateStrict(content, 'in');
+      const sessionId = resolveSessionId(msg);
+      const translated = await translateStrict(content, 'in', sessionId);
       msg.message.content = translated;
-      resetTurnCaches();
+      resetTurnCaches(sessionId ?? UNSCOPED_SESSION);
       return msg;
     }
 
@@ -400,35 +473,63 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
       }
 
       // Translate all queued blocks before mutating msg so failures leave no partial edits.
-      const translatedItems = [];
-      for (const item of pending) {
-        translatedItems.push({
-          index: item.index,
-          text: await translateStrict(item.text, 'in'),
-        });
-      }
+      const sessionId = resolveSessionId(msg);
+      const translateAll = async () => {
+        const translatedItems = [];
+        for (const item of pending) {
+          translatedItems.push({
+            index: item.index,
+            text: await translateStrict(item.text, 'in', sessionId),
+          });
+        }
 
+        return translatedItems;
+      };
+      const translatedItems = translate.atomic
+        ? await translate.atomic(sessionId, translateAll)
+        : await translateAll();
       for (const item of translatedItems) {
         content[item.index].text = item.text;
       }
-      resetTurnCaches();
+      resetTurnCaches(sessionId ?? UNSCOPED_SESSION);
       return msg;
     }
 
     throw new Error('Refusing to translate user message with unsupported content shape');
   }
 
+  async function input(msg) {
+    try {
+      return await translateInput(msg);
+    } catch (error) {
+      unbound = null;
+      throw error;
+    }
+  }
   async function output(msg) {
     if (!isPlainObject(msg)) {
       return msg;
     }
 
     switch (msg.type) {
+      case 'system':
+        if (msg.subtype === 'init' && !hasParentToolUse(msg)) {
+          firstInput = false;
+          initSessionId = readSessionId(msg);
+          const initial = unbound;
+          unbound = null;
+          if (initial && initSessionId) await initial.commit(initSessionId);
+        }
+        return msg;
       case 'stream_event':
         return handleStreamEvent(msg);
       case 'assistant':
+        unbound = null;
+        firstInput = false;
         return handleAssistant(msg);
       case 'result':
+        unbound = null;
+        firstInput = false;
         return handleResult(msg);
       default:
         return msg;

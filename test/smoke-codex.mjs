@@ -17,9 +17,11 @@ const dictionary = new Map(
 );
 const model = [];
 const translated = [];
+const requests = [];
 function handle(url, body, res, headers) {
   if (url === '/v1/chat/completions') {
-    const input = body.messages[1].content;
+    requests.push(body.messages);
+    const input = body.messages.at(-1).content.split('\n').slice(1).join('\n');
     translated.push(input);
     if (!dictionary.has(input)) {
       res.writeHead(503);
@@ -63,7 +65,7 @@ function handle(url, body, res, headers) {
   res.end();
 }
 
-const api = await loopback({ command, handle });
+const api = await loopback({ command, handle, context: true });
 try {
   await api.call(1, 'initialize', {
     clientInfo: { name: 't3-agent-translate-test', version: '0.1.0' },
@@ -105,6 +107,16 @@ try {
   assert.equal(error.error.code, -32008);
   assert.equal(model.length, 2);
   assert.deepEqual(translated, [...dictionary.keys(), '模拟故障']);
+  assert.deepEqual(
+    requests.map((row) => row.length),
+    [2, 3, 4, 5, 6]
+  );
+  for (let i = 1; i < requests.length; i++) {
+    assert.deepEqual(requests[i].slice(0, -2), requests[i - 1].slice(0, -1));
+    assert.equal(requests[i].at(-2).content, translated[i - 1]);
+    assert.equal(requests[i].at(-2).role, i % 2 ? 'user' : 'assistant');
+  }
+  console.log('Stable translation prefix verified across both directions.');
   console.log('English history restored. Translation outage blocked before model request.');
 } finally {
   await api.close();

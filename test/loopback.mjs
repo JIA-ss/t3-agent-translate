@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 export async function loopback({
   command,
   provider = 'codex',
+  context = false,
   args = ['app-server'],
   handle,
   env = {},
@@ -41,7 +42,7 @@ export async function loopback({
     cfg,
     JSON.stringify({
       executables: { [provider]: command },
-      translator: { baseUrl, model: 'fake', timeoutMs: 1000 },
+      translator: { baseUrl, model: 'fake', timeoutMs: 1000, context },
     })
   );
   const wd = join(home, 'empty');

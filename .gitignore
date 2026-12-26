@@ -8,3 +8,7 @@ config.local.*
 *.key
 coverage/
 .tmp/
+
+# Private translation state
+*.sqlite
+*.sqlite-*

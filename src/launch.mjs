@@ -44,14 +44,21 @@ export async function executablePath(config, provider) {
   return value;
 }
 
-export function createAdapter(provider, settings) {
-  const translate = makeTranslator(settings);
+export function createAdapter(provider, settings, fetchImpl) {
+  const translate = makeTranslator({ ...settings, provider }, fetchImpl);
   const raw = adapters[provider]({ translate, failureText });
   const adapter = provider === 'antigravity' ? groupChunks(raw) : raw;
   return {
+    close: () => translate.close(),
     async rewriteInput(msg) {
       try {
-        return await adapter.input(msg);
+        const scope =
+          provider === 'codex' && ['turn/start', 'turn/steer'].includes(msg.method)
+            ? msg.params?.threadId
+            : provider === 'antigravity' && msg.method === 'session/prompt'
+              ? msg.params?.sessionId
+              : undefined;
+        return await translate.atomic(scope, () => adapter.input(msg));
       } catch {
         // Claude SDK user messages are notifications without a response id.
         // Terminate instead of leaving the host waiting for a missing reply.

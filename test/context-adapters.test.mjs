@@ -1,0 +1,120 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAdapter } from '../src/launch.mjs';
+import { translatorSettings } from '../src/config.mjs';
+
+const text = (value) => ({ type: 'text', text: value });
+const options = translatorSettings({ model: 'local', baseUrl: 'http://127.0.0.1:1/v1', context: true }, '');
+const formats = {
+  codex: {
+    ask: (id, input) => ({ id: 3, method: 'turn/start', params: { threadId: id, input } }),
+    answer: (id, content) => ({
+      method: 'item/completed',
+      params: { threadId: id, turnId: 'r', item: { type: 'agentMessage', id: 'item', text: content } },
+    }),
+    tool: {
+      method: 'item/completed',
+      params: { threadId: 'abc', item: { type: 'commandExecution', aggregatedOutput: 'hidden-output' } },
+    },
+  },
+  antigravity: {
+    ask: (id, prompt) => ({ id: 3, method: 'session/prompt', params: { sessionId: id, prompt } }),
+    answer: (id, value) => ({
+      method: 'session/update',
+      params: {
+        sessionId: id,
+        update: { sessionUpdate: 'agent_message', messageId: 'item', content: [text(value)] },
+      },
+    }),
+    tool: {
+      method: 'session/update',
+      params: { sessionId: 'abc', update: { sessionUpdate: 'tool_call_update', text: 'hidden-output' } },
+    },
+  },
+  claude: {
+    ask: (id, content) => ({ type: 'user', session_id: id, message: { role: 'user', content } }),
+    answer: (id, value) => ({
+      type: 'assistant',
+      session_id: id,
+      message: { id: 'item', role: 'assistant', content: [text(value)] },
+    }),
+    tool: {
+      type: 'assistant',
+      session_id: 'abc',
+      message: { role: 'assistant', content: [{ type: 'tool_use', input: 'hidden-output' }] },
+    },
+  },
+};
+function bridge(name) {
+  const calls = [];
+  const adapter = createAdapter(name, options, async (_, opts) => {
+    const { messages } = JSON.parse(opts.body);
+    calls.push(messages);
+    const q = messages.at(-1).content.split('\n').at(-1);
+    if (q === '故障') throw Error('unavailable');
+    const content = { 检查: 'Inspect', Ready: '就绪', 再试: 'Retry', 继续: 'Continue', 不应记住: 'Discard' }[
+      q
+    ];
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+  return { ...adapter, calls };
+}
+for (const [name, format] of Object.entries(formats)) {
+  test(name + ' shares originals across directions but never tools, translations or sessions', async () => {
+    const a = bridge(name);
+    const ask = (s, q) => a.rewriteInput(format.ask(s, [text(q)]));
+    await ask('abc', '检查');
+    await a.rewriteOutput(format.answer('abc', 'Ready'));
+    assert.deepEqual(await a.rewriteOutput(structuredClone(format.tool)), format.tool);
+    await ask('abc', '再试');
+    await ask('xyz', '继续');
+    assert.equal(a.calls.length, 4);
+    assert.deepEqual(a.calls[2].slice(1, -1), [
+      { role: 'user', content: '检查' },
+      { role: 'assistant', content: 'Ready' },
+    ]);
+    assert.doesNotMatch(JSON.stringify(a.calls[2]), /hidden-output|Inspect|就绪|abc/);
+    assert.equal(a.calls[3].length, 2);
+    a.close();
+  });
+  test(
+    name + ' rejects image messages before translation and rolls back partial input on error',
+    async () => {
+      const a = bridge(name);
+      async function blocked(parts) {
+        const run = () => a.rewriteInput(format.ask('abc', parts));
+        if (name === 'claude') await assert.rejects(run);
+        else assert.equal((await run()).message.error.code, -32008);
+      }
+      await blocked([text('检查'), { type: 'image', url: 'data:image/png;base64,xyz' }]);
+      assert.equal(a.calls.length, 0);
+      await blocked([text('不应记住'), text('故障')]);
+      await a.rewriteInput(format.ask('abc', [text('继续')]));
+      assert.equal(a.calls.at(-1).length, 2);
+      a.close();
+    }
+  );
+}
+
+test('Claude associates only a single pending first input with the subsequent system/init', async () => {
+  const a = bridge('claude'),
+    f = formats.claude;
+  await a.rewriteInput(f.ask('', [text('检查')]));
+  await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'first' });
+  await a.rewriteOutput(f.answer('first', 'Ready'));
+  assert.deepEqual(a.calls[1].slice(1, -1), [{ role: 'user', content: '检查' }]);
+  await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'second' });
+  await a.rewriteInput(f.ask('second', [text('继续')]));
+  assert.equal(a.calls[2].length, 2);
+  a.close();
+});
+test('Claude never binds ambiguous pending messages to another session', async () => {
+  const a = bridge('claude'),
+    f = formats.claude;
+  await a.rewriteInput(f.ask('', [text('检查')]));
+  await a.rewriteInput(f.ask('', [text('再试')]));
+  await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'new' });
+  await a.rewriteOutput(f.answer('new', 'Ready'));
+  assert.equal(a.calls.at(-1).length, 2);
+  a.close();
+});
