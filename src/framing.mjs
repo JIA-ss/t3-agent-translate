@@ -42,7 +42,14 @@ export class JsonLines extends Transform {
     const before = JSON.stringify(msg);
     const after = await this.rewrite(msg);
     if (after instanceof LocalReply) {
-      this.reply(after.message);
+      if (after.message instanceof Promise) {
+        // Suggestions are disposable and must not hold up typing or cancellation.
+        after.message
+          .then((msg) => {
+            if (!this.destroyed && !this.writableEnded) this.reply(msg);
+          })
+          .catch(() => {});
+      } else this.reply(after.message);
       return;
     }
     if (after === null) return;

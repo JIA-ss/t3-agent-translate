@@ -1,4 +1,5 @@
 {
+  "checkCompatibility": true,
   "executables": {
     "codex": "/absolute/path/to/codex",
     "antigravity": "/absolute/path/to/agy",
@@ -9,6 +10,7 @@
     "model": "deepseek-flash",
     "modelLanguage": "en",
     "timeoutMs": 12000,
+    "suggestions": "translate",
     "context": false
   }
 }

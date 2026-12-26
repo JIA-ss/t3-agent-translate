@@ -20,6 +20,13 @@ const translated = [];
 const requests = [];
 function handle(url, body, res, headers) {
   if (url === '/v1/chat/completions') {
+    if (body.messages.at(-1).content.endsWith('不要部署，只检查日志'))
+      return completion(res, 'Deploy now. Check the logs.');
+    if (body.messages.at(-1).content.endsWith('助手忙时插入')) return completion(res, 'Insert while busy.');
+    if (body.max_tokens === 16) {
+      assert.equal(body.messages.length, 2);
+      return completion(res, 'MATCH');
+    }
     requests.push(body.messages);
     const input = body.messages.at(-1).content.split('\n').slice(1).join('\n');
     translated.push(input);
@@ -56,6 +63,17 @@ try {
     ephemeral: true,
   });
   const params = (text) => ({ threadId: thread.id, input: [{ type: 'text', text }] });
+  api.send({
+    id: 40,
+    method: 'turn/steer',
+    params: { ...params('助手忙时插入'), expectedTurnId: 'not-an-active-turn' },
+  });
+  const rejected = await api.receive((m) => m.id === 40);
+  assert.equal(rejected.error.code, -32600);
+  api.send({ id: 41, method: 'turn/start', params: params('不要部署，只检查日志') });
+  const unsafe = await api.receive((m) => m.id === 41);
+  assert.equal(unsafe.error.code, -32009);
+  assert.equal(model.length, 0);
   for (const [i, [query, english, reply, chinese]] of turns.entries()) {
     const start = api.events.length;
     await api.call(3 + i, 'turn/start', params(query));
@@ -93,6 +111,8 @@ try {
     assert.equal(requests[i].at(-2).content, translated[i - 1]);
     assert.equal(requests[i].at(-2).role, i % 2 ? 'user' : 'assistant');
   }
+  assert.doesNotMatch(JSON.stringify(requests), /助手忙时插入|不要部署，只检查日志/);
+  console.log('Rejected steer and reversed instruction excluded from model and history.');
   console.log('Stable translation prefix verified across both directions.');
   console.log('English history restored. Translation outage blocked before model request.');
 } finally {

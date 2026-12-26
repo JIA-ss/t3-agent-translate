@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { probeCompatibility } from './compat.mjs';
+import { ReviewError } from './guard.mjs';
 import { fileURLToPath } from 'node:url';
 import { access, constants, realpath } from 'node:fs/promises';
 import { createCodex } from './codex.mjs';
@@ -28,6 +30,7 @@ export function invocation(provider, args) {
     if (args[1] && !args[1].startsWith('-')) throw new Error('unsupported subcommand');
     return 'chat';
   }
+  if (provider === 'antigravity' && args[0] === 'usage') return 'probe';
   if (provider === 'antigravity' && args[0] === 'acp') return args.includes('--help') ? 'probe' : 'chat';
   if (provider === 'claude' && has('--input-format', 'stream-json') && has('--output-format', 'stream-json'))
     return 'chat';
@@ -48,29 +51,65 @@ export function createAdapter(provider, settings, fetchImpl) {
   const translate = makeTranslator({ ...settings, provider }, fetchImpl);
   const raw = adapters[provider]({ translate, failureText });
   const adapter = provider === 'antigravity' ? groupChunks(raw) : raw;
+  // Keep original text and user echoes provisional until the CLI accepts the RPC.
+  // ACP responds at the end of the turn. Flush its streamed output before settling.
+  const pending = new Map();
   return {
-    close: () => translate.close(),
+    close() {
+      raw.close?.();
+      pending.clear();
+      translate.close();
+    },
     async rewriteInput(msg) {
       try {
-        const scope =
-          provider === 'codex' && ['turn/start', 'turn/steer'].includes(msg.method)
-            ? msg.params?.threadId
-            : provider === 'antigravity' && msg.method === 'session/prompt'
-              ? msg.params?.sessionId
-              : undefined;
-        return await translate.atomic(scope, () => adapter.input(msg));
-      } catch {
-        // Claude SDK user messages are notifications without a response id.
-        // Terminate instead of leaving the host waiting for a missing reply.
+        const codex = provider === 'codex' && ['turn/start', 'turn/steer'].includes(msg.method);
+        const acp = provider === 'antigravity' && msg.method === 'session/prompt';
+        if (!codex && !acp) return await adapter.input(msg);
+        const scope = codex ? msg.params?.threadId : msg.params?.sessionId;
+        if (msg.id == null || pending.has(msg.id) || pending.size >= 128)
+          throw new Error('Invalid or duplicate RPC');
+        const draft = [];
+        const save = [];
+        const result = await translate.atomic(scope, () => adapter.input(msg, (fn) => save.push(fn)), draft);
+        pending.set(msg.id, { scope, draft, save, method: msg.method });
+        return result;
+      } catch (error) {
         if (provider === 'claude' || msg.id == null) throw new Error('input blocked');
+        const review = error instanceof ReviewError;
         return new LocalReply({
           ...(msg.jsonrpc === '2.0' ? { jsonrpc: '2.0' } : {}),
           id: msg.id,
-          error: { code: -32008, message: blocked },
+          error: {
+            code: review ? -32009 : -32008,
+            message: review ? '未发送：无法确认译文保留了操作范围和授权限制。请重新表述。' : blocked,
+          },
         });
       }
     },
-    rewriteOutput: (msg) => adapter.output(msg),
+    async rewriteOutput(msg) {
+      const rpc = msg.method == null && pending.get(msg.id);
+      const response = await adapter.output(msg);
+      if (rpc && ('error' in msg || 'result' in msg)) {
+        pending.delete(msg.id);
+        const r = msg.result;
+        const accepted =
+          !msg.error &&
+          !!r &&
+          (rpc.method === 'turn/start'
+            ? !!r.turn?.id && !['failed', 'interrupted'].includes(r.turn.status)
+            : rpc.method === 'turn/steer'
+              ? !!r.turnId
+              : ['end_turn', 'max_tokens', 'max_turn_requests'].includes(r.stopReason));
+        if (accepted) for (const save of rpc.save) save();
+        try {
+          await translate.settle(rpc.scope, rpc.draft, accepted);
+        } catch {
+          // The CLI has already acted. Never lose its acknowledgment or send twice.
+          process.stderr.write('t3-agent-translate: could not save confirmed dialogue.\n');
+        }
+      }
+      return response;
+    },
   };
 }
 
@@ -80,6 +119,14 @@ export async function launch(provider) {
     const mode = invocation(provider, args);
     const config = await loadConfig();
     const executable = await executablePath(config, provider);
+    if (mode === 'chat' && provider !== 'claude' && config.checkCompatibility === true) {
+      const report = await probeCompatibility(provider, executable);
+      if (!report.ok) {
+        process.stderr.write('t3-agent-translate: incompatible CLI. Run the compat check before retrying.\n');
+        process.exitCode = 1;
+        return;
+      }
+    }
     const prepare =
       mode === 'chat'
         ? async () => createAdapter(provider, await translationConfig(config.translator))

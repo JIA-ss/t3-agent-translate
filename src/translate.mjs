@@ -1,3 +1,6 @@
+import { suggest } from './suggestions.mjs';
+import { verifyInput } from './guard.mjs';
+import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
 import { protect } from './protect.mjs';
@@ -8,7 +11,7 @@ const han = /\p{Script=Han}/u;
 const secrets =
   /(?:\bBearer\s+\S{8,}|\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|password|secret)\b\s*[:=]\s*["']?[^\s"']{5,})/iu;
 
-async function readReply(response) {
+async function readReply(response, observe) {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error('translator unavailable');
@@ -20,7 +23,9 @@ async function readReply(response) {
     if (total > 512 * 1024) throw new Error('response too large');
     chunks.push(part);
   }
-  const choice = JSON.parse(Buffer.concat(chunks).toString('utf8')).choices?.[0];
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  observe(body.usage);
+  const choice = body.choices?.[0];
   if (
     choice?.finish_reason !== 'stop' ||
     typeof choice.message?.content !== 'string' ||
@@ -35,11 +40,42 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   const pending = new Map();
   const cache = new Map();
   const history = settings.context ? createHistory(settings) : null;
+  const usage = settings.usageDir ? openUsage(settings.usageDir) : null;
+  const activePrompts = new Map();
   const follow =
     settings.context?.compaction === 'follow'
       ? createCompaction({ history, settings, request, secrets })
       : null;
-  async function request(messages, options) {
+  async function request(messages, options, kind = 'summary', signal) {
+    let metering,
+      ok = false;
+    const start = performance.now();
+    try {
+      const content = await send(
+        messages,
+        options,
+        (u) => {
+          metering = u;
+        },
+        signal
+      );
+      ok = true;
+      return content;
+    } finally {
+      try {
+        usage?.record({
+          provider: settings.provider,
+          kind,
+          elapsedMs: performance.now() - start,
+          ok,
+          usage: metering,
+        });
+      } catch {
+        process.stderr.write('t3-agent-translate: could not record aggregate usage.\n');
+      }
+    }
+  }
+  async function send(messages, options, observe, signal) {
     const body = {
       model,
       stream: false,
@@ -53,8 +89,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         headers: { 'content-type': 'application/json', ...(key ? { authorization: 'Bearer ' + key } : {}) },
         redirect: 'error',
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-      })
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(Math.min(timeoutMs, 5000))])
+          : AbortSignal.timeout(timeoutMs),
+      }),
+      observe
     );
     if (secrets.test(result) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(result))
       throw Error('unsafe translation');
@@ -98,15 +137,16 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     }
     const live = tx && !meta.replay;
     if (bypass && !live) return text;
-    if (live) {
+    if (live && !tx.draft?.length) {
       if (follow) await follow.before(tx);
       else compact(tx.state, settings.context.maxChars);
     }
+    const transcript = tx?.draft || tx?.state.pairs;
     const source = masked.trim();
     const role = inbound ? 'user' : 'assistant';
     if (bypass) {
-      tx.state.pairs.push({ source, role, target: source, hash, event, reverse: null });
-      tx.dirty = true;
+      transcript.push({ source, role, target: source, hash, event, reverse: null });
+      if (!tx.draft) tx.dirty = true;
       return text;
     }
     const current = { role: 'user', content: 'Translate into ' + lang + ' only:\n' + source };
@@ -121,6 +161,27 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       { role: 'user', content: masked.trim() },
     ];
     const messages = live ? [...prefix(tx.state), current] : single;
+    if (live && tx.draft?.length) {
+      // Pending ACP replies can refer to this input, but never expose an
+      // unacknowledged turn to another request or to durable storage.
+      let room = settings.context.maxChars;
+      const kept = [];
+      for (const pair of tx.draft.toReversed()) {
+        room -= pair.source.length + 8;
+        if (room < 0) break;
+        kept.unshift({ role: pair.role, content: pair.source });
+      }
+      // Drop the oldest reference entries first when a streamed turn grows.
+      const prior = messages.slice(1, -1);
+      const first = messages[0];
+      let size = kept.reduce((sum, row) => sum + row.content.length + 8, 0);
+      for (let i = prior.length - 1; i >= 0; i--) {
+        size += prior[i].content.length + 8;
+        if (size > settings.context.maxChars) break;
+        kept.unshift(prior[i]);
+      }
+      messages.splice(0, messages.length, first, ...kept, current);
+    }
     function validate(result) {
       const translated = restore(result);
       if (secrets.test(translated) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(translated))
@@ -135,7 +196,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       } else if (!han.test(result)) throw new Error('untranslated reply');
       return translated;
     }
-    let result = await request(messages);
+    const kind = inbound ? 'input' : 'output';
+    let result = await request(messages, undefined, kind);
     let translated;
     try {
       translated = validate(result);
@@ -143,8 +205,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       // Only a malformed translation is retried. Never retry transport or
       // authentication failures, and never forward the unvalidated source.
       if (!live) throw error;
-      result = await request(single);
+      result = await request(single, undefined, kind);
       translated = validate(result);
+    }
+    if (inbound && settings.provider !== 'claude') {
+      await verifyInput(source, result, modelLanguage, request);
     }
     if (tx) {
       const record = {
@@ -155,15 +220,19 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         event,
         reverse: inbound ? digest('out\0' + translated) : null,
       };
-      if (live) tx.state.pairs.push(record);
+      if (live) transcript.push(record);
       else rememberReplay(tx.state, [record]);
-      tx.dirty = true;
+      if (!live || !tx.draft) tx.dirty = true;
     }
     return format(translated);
   }
   const translate = async (text, dir, meta = {}) => {
     if (typeof text !== 'string') throw new Error('invalid text');
-    if (history) return history.use(meta.sessionId, (tx) => run(text, dir, tx, meta));
+    if (history)
+      return history.use(meta.sessionId, (tx) => {
+        if (tx && dir === 'out' && !meta.replay) tx.draft = activePrompts.get(meta.sessionId);
+        return run(text, dir, tx, meta);
+      });
     const id = dir + '\0' + text;
     if (cache.has(id)) return cache.get(id);
     if (pending.has(id)) return pending.get(id);
@@ -197,7 +266,26 @@ export function makeTranslator(settings, fetchImpl = fetch) {
           }),
       };
     };
-  translate.atomic = (sessionId, fn) => (history ? history.use(sessionId, fn) : fn());
+  translate.atomic = (sessionId, fn, draft) =>
+    history
+      ? history.use(sessionId, async (tx) => {
+          if (tx && draft) {
+            if (activePrompts.has(sessionId)) throw Error('ACP prompt still pending');
+            tx.draft = draft;
+          }
+          const result = await fn();
+          if (tx && draft && settings.provider === 'antigravity') activePrompts.set(sessionId, draft);
+          return result;
+        })
+      : fn();
+  translate.settle = (sessionId, draft, accepted) =>
+    history?.use(sessionId, (tx) => {
+      if (activePrompts.get(sessionId) === draft) activePrompts.delete(sessionId);
+      if (tx && accepted && draft.length) {
+        for (const record of draft) tx.state.pairs.push(record);
+        tx.dirty = true;
+      }
+    });
   if (follow)
     translate.compact = async (sessionId, event) => {
       // A broken local store must not drop a provider event or prevent a
@@ -208,7 +296,13 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         process.stderr.write('t3-agent-translate: compaction notification could not be stored.\n');
       }
     };
+  if (settings.provider === 'codex' && settings.suggestions === 'direct')
+    translate.suggest = (id, signal) => suggest(history, id, request, signal);
   translate.clear = (id) => history?.clear(id);
-  translate.close = () => history?.close();
+  translate.close = () => {
+    activePrompts.clear();
+    history?.close();
+    usage?.close();
+  };
   return translate;
 }

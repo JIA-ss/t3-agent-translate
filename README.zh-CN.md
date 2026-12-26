@@ -59,12 +59,42 @@ test -e "$config_dir/config.json" || cp config.example.json "$config_dir/config.
 | T3 提供方 | 检查命令 | 测试范围 |
 | --- | --- | --- |
 | Codex CLI | `node bin/doctor.mjs doctor codex` | 本机真实 CLI 接模拟服务，验证连续两轮聊天、历史和故障拦截 |
-| Antigravity | `node bin/doctor.mjs doctor antigravity` | ACP 模拟对端，实验性支持 |
+| Antigravity | `node bin/doctor.mjs doctor antigravity` | ACP 模拟对端及本机官方 CLI 实测，仍属实验性支持 |
 | Claude Code | `node bin/doctor.mjs doctor claude` | Agent SDK 双向 stream-json 模拟对端，实验性支持 |
 
 打开 T3 的 **设置 → 提供方**，选择使用本机 CLI 的实例，将 **Command / 命令** 指向检查程序输出的绝对路径。保留原登录方式和配置目录，确保 T3 的 PATH 能找到 Node.js。待当前任务完成后再重启相应智能体。恢复时改回原来的命令并重新启动智能体。Antigravity 入口是本项目的 `bin/agy`，配置文件里的 `antigravity` 必须指向另外一份真实的官方 CLI。
 
-手机连接相同的 T3 主机并选择相同的提供方后，预期使用主机处理后的对话。没有做手机真机验收。其他实例、其他主机和历史记录不会自动切换。
+手机连接相同的 T3 主机并选择相同的提供方后，预期使用主机处理后的对话。已在 390×844 的 T3 隔离网页中配对、发两轮消息并刷新恢复历史，模型接口为本地模拟。没有做手机真机验收。其他实例、其他主机和历史记录不会自动切换。
+
+## v0.4.0 的保护和检查
+
+Codex 和 Antigravity 会检查中文输入里的高风险操作和权限限制。插件先用本地规则识别明显丢失的英文否定和只读要求，再让已配置的翻译端用一次独立请求核对原文与候选译文。这次核对只包含替换过字面量的当前句对，不携带历史。核对服务不可用、结果不确定或不一致会拦截发送并返回 `-32009`。它会增加部分请求的延迟和费用，同一模型也可能两次判断都错。它不代替操作审批。直接放行的目标语言原文不会二次翻译。
+
+发送被拒的 `turn/start`、`turn/steer` 和 ACP `session/prompt` 不再提前写进翻译历史。Codex 以 CLI 收件回执为准，后续运行失败不代表输入被拒。ACP 流式回答可以引用本轮临时输入，收到成功回执才持久化。连接意外中断可能丢失未确认的这一轮。工具参数、审批事件、思考摘要按原协议转发，不进入翻译历史。出现在普通正文中的引用仍算正文。
+
+在根配置中设 `"checkCompatibility": true` 可让新启动的两个入口先在临时目录检查协议，失败则停止启动。Codex 检查生成的 App Server 协议结构。Antigravity 仅检查 ACP 初始化能力，无法验证账户登录或云端模型列表。也可手动执行以下命令。
+
+```sh
+npm run compat -- codex
+npm run compat -- antigravity
+npm run usage
+```
+
+以下为可选的 `translator` 字段，合并到已有翻译配置中。请使用单独的私有统计目录，避免多个翻译模型混用一份计价数据。
+
+```json
+{
+  "context": { "compaction": "follow", "maxChars": 48000 },
+  "suggestions": "direct",
+  "usageDir": "/absolute/private/usage",
+  "rates": { "currency": "CNY", "input": 1, "cacheHit": 0.02, "output": 4 },
+  "peakRates": { "currency": "CNY", "input": 2, "cacheHit": 0.04, "output": 8 }
+}
+```
+
+- Codex 的 `direct` 模式在主机上接管匹配的 T3 输入框下一句建议，直接向翻译端请求中文草稿。仅在已启用历史、当前进程观察到对应轮次完成时使用最近最多 6 条已遮蔽的对话正文，合计上限 4,000 个字符单位。不会带上工具、历史摘要或系统规则，不调用工作模型做这次采样。未发送的建议不写入历史，失败、超时、取消或没有可用上下文时不显示。默认 `translate` 保留 T3 采样并翻译该建议。其他采样和流式请求不接管。T3 更换模板可能导致匹配失效。
+- `usageDir` 开启独立 SQLite 汇总，按 UTC 日期、入口和请求类型记录请求数、服务请求失败、累计耗时及翻译端报告的 token 数。不会把对话、凭证和会话标识写入统计库。未上报的数据标作缺失。缓存命中率只使用有完整输入及命中数据的请求。翻译历史库与统计库分开。
+- 单价按百万 token 配置。`rates` 和 `peakRates` 分别给出同一批请求按两套价格计算的估值。以上为 [DeepSeek Flash 人民币单价示例](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，请随官方价格更新。不会推断节假日、自动对账或统计工作模型的账单。
 
 ## 按会话使用原文上下文
 

@@ -29,6 +29,7 @@ async function peer(t, provider, args, options = {}) {
     command,
     args,
     handle: (url, body, res, headers) => {
+      if (body.max_tokens === 16) return completion(res, 'MATCH');
       const text = body.messages.at(-1).content;
       calls.push(text);
       if (

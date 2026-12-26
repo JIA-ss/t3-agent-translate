@@ -19,7 +19,9 @@ let processed = 0,
   peak = 0;
 function open() {
   return makeTranslator({ ...settings, provider: 'codex' }, async (_, opts) => {
-    const { messages } = JSON.parse(opts.body);
+    const { messages, max_tokens } = JSON.parse(opts.body);
+    if (max_tokens === 16)
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'MATCH' } }] });
     const latest = messages.at(-1).content;
     const body = latest.slice(latest.indexOf('\n') + 1);
     const other = body.includes('Cedar') ? 'Pear' : 'Cedar';
@@ -40,7 +42,10 @@ function open() {
     prior.set(here, [...history, { role: inbound ? 'user' : 'assistant', content: body }]);
     processed++;
     const markers = body.match(/⟦[^⟧]*⟧/g) ?? [];
-    const content = [inbound ? 'TRANSLATED safe prompt' : 'TRANSLATED 译文', ...markers].join(' ');
+    const content = [
+      inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
+      ...markers,
+    ].join(' ');
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
 }
@@ -92,6 +97,8 @@ let requests = 0,
 function followOpen() {
   return makeTranslator({ ...follow, provider: 'codex' }, async (_, opts) => {
     const { messages, max_tokens } = JSON.parse(opts.body);
+    if (max_tokens === 16)
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'MATCH' } }] });
     if (max_tokens) {
       const data = JSON.parse(messages.at(-1).content);
       assert.equal(data.conversation.length, 200);
@@ -107,7 +114,10 @@ function followOpen() {
     if (expected) assert.ok(context[0].content.endsWith(expected));
     assert.ok(context.length <= 200);
     const markers = messages.at(-1).content.match(/⟦[^⟧]*⟧/g) ?? [];
-    const content = [inbound ? 'TRANSLATED safe prompt' : 'TRANSLATED 译文', ...markers].join(' ');
+    const content = [
+      inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
+      ...markers,
+    ].join(' ');
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
 }

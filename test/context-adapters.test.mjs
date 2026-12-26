@@ -62,9 +62,17 @@ function bridge(name) {
 for (const [name, format] of Object.entries(formats)) {
   test(name + ' shares originals across directions but never tools, translations or sessions', async () => {
     const a = bridge(name);
-    const ask = (s, q) => a.rewriteInput(format.ask(s, [text(q)]));
+    let seq = 0;
+    const ask = async (s, q) => {
+      const request = format.ask(s, [text(q)]);
+      if (name === 'claude') return a.rewriteInput(request);
+      request.id = ++seq;
+      await a.rewriteInput(request);
+      if (name === 'codex') await a.rewriteOutput({ id: seq, result: { turn: { id: 'turn' } } });
+    };
     await ask('abc', '检查');
     await a.rewriteOutput(format.answer('abc', 'Ready'));
+    if (name === 'antigravity') await a.rewriteOutput({ id: seq, result: { stopReason: 'end_turn' } });
     assert.deepEqual(await a.rewriteOutput(structuredClone(format.tool)), format.tool);
     await ask('abc', '再试');
     await ask('xyz', '继续');

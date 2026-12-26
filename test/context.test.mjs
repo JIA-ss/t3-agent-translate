@@ -11,6 +11,8 @@ function fixture(context = {}, handler, provider = 'codex') {
   const calls = [];
   const translate = makeTranslator({ ...settings, provider }, async (_, options) => {
     const body = JSON.parse(options.body);
+    if (body.max_tokens === 16)
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'MATCH' } }] });
     const last = body.messages.at(-1).content;
 
     calls.push(body);

@@ -49,7 +49,16 @@ export function translatorSettings(value, key) {
   if ((!local && !key?.trim()) || (key && /[\r\n]/.test(key)))
     throw new Error('invalid translation credential');
   url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions';
+  if (value.suggestions !== undefined && !['direct', 'translate'].includes(value.suggestions))
+    throw Error('invalid suggestion mode');
+  if (
+    value.usageDir !== undefined &&
+    (typeof value.usageDir !== 'string' || !path.isAbsolute(value.usageDir))
+  )
+    throw Error('use an absolute usageDir');
   return {
+    usageDir: value.usageDir,
+    suggestions: value.suggestions ?? 'translate',
     url: url.toString(),
     context: historyOptions(value.context),
     key,

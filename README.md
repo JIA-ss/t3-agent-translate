@@ -83,6 +83,36 @@ node bin/doctor.mjs doctor codex
 
 A phone connected to the same host and using that provider should see the host's translated replies. Other hosts, other providers and old chat records are unaffected. Native mobile behavior has not been verified.
 
+## Version 0.4 safeguards and diagnostics
+
+For translated Codex and Antigravity inputs, local checks catch clear losses of English negation and read-only limits. For potentially sensitive actions a second request asks the configured translation backend to compare the masked source and proposed translation without history. Uncertain, unavailable or negative verification blocks delivery with `-32009`. This costs extra time and tokens. Both passes can make the same mistake. Keep execution approvals in place. Text that already bypasses translation does not go through the verifier.
+
+Rejected Codex start/steer requests and ACP prompts stay out of durable translation history. Codex commits on the CLI's acknowledgment, even if subsequent execution fails. ACP holds the current conversation in memory until the response arrives. A disconnect can drop unacknowledged text. Reasoning summaries, approvals and tool calls pass through unchanged outside the translation history. Quotations included in ordinary messages remain chat text.
+
+Set top-level `"checkCompatibility": true` to check each new Codex or Antigravity chat process before use. A failed probe stops startup. The probe uses a temporary home and checks the Codex App Server schema or the ACP initialization handshake. It cannot confirm account access or cloud model availability. Manual commands are also available.
+
+```sh
+npm run compat -- codex
+npm run compat -- antigravity
+npm run usage
+```
+
+Merge these optional fields into `translator`. Use a private directory dedicated to one translation backend and model for meaningful usage estimates.
+
+```json
+{
+  "context": { "compaction": "follow", "maxChars": 48000 },
+  "suggestions": "direct",
+  "usageDir": "/absolute/private/usage",
+  "rates": { "currency": "CNY", "input": 1, "cacheHit": 0.02, "output": 4 },
+  "peakRates": { "currency": "CNY", "input": 2, "cacheHit": 0.04, "output": 8 }
+}
+```
+
+- With Codex, `direct` handles recognized T3 composer suggestions on the host. The configured translator generates a Chinese draft in place of the main model sample. This requires history and a matching completed turn in the current process. It uses up to six masked dialogue entries totaling at most 4,000 UTF-16 units. It excludes tools, system rules and compaction summaries. Unsent drafts never enter history. Cancellation, timeout, missing context and failures produce no suggestion. The default `translate` keeps T3's sampling and translates the suggested text. Unrelated samples, streaming requests and unrecognized templates pass through.
+- `usageDir` enables a separate SQLite database with UTC day, provider, request kind, counts, failed service calls, elapsed time and reported usage. No message text, credentials or session identifiers are stored in these counters. Missing usage is reported separately. The cache ratio uses only inputs with paired cache data.
+- Pricing uses per-million-token rates. The example shows [DeepSeek Flash rates in CNY](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/). Update them as pricing changes. The report applies the two price scenarios separately to the same requests. It cannot account for the precise holiday schedule, reconcile invoices or estimate the coding agent's own bill.
+
 ## Conversation context (opt-in)
 
 All three adapters use the same context engine. Put the following field inside `translator` to enable it. Without a `stateDir` it stays in memory. The default for existing installations is `"context": false` to avoid unexpectedly sharing earlier messages.
@@ -132,7 +162,7 @@ npm run smoke:codex
 npm run smoke:compaction
 ```
 
-The first command runs deterministic tests, including synthetic peers for all three protocols. The offline stress test interleaves two sessions and reopens the local store. The two smoke tests require a local `codex` binary. The compaction test exercises manual and automatic compaction with synthetic usage counts. The chat smoke test checks the regular conversation path. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. These checks do not validate a live coding service or mobile client.
+The first command runs deterministic tests, including synthetic peers for all three protocols. The offline stress test interleaves two sessions and reopens the local store. The two smoke tests require a local `codex` binary. The compaction test exercises manual and automatic compaction with synthetic usage counts. The chat smoke test checks the regular conversation path. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. Separate macOS checks used synthetic chats with the installed Codex and Antigravity CLIs and a live translation backend. A 390×844 paired T3 web client also passed a two-turn reload test with loopback endpoints. A physical phone and Claude account remain untested.
 
 ## Credits
 

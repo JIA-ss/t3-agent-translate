@@ -1,0 +1,199 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAdapter } from '../src/launch.mjs';
+import { translatorSettings } from '../src/config.mjs';
+import { usageReport } from '../src/usage.mjs';
+
+function fixture(provider, options = {}) {
+  const calls = [];
+  const settings = translatorSettings(
+    {
+      baseUrl: 'http://localhost:1/v1',
+      model: 'fake',
+      context: { compaction: 'follow', stateDir: options.dir },
+      usageDir: options.dir,
+    },
+    ''
+  );
+  const a = createAdapter(provider, settings, async (_, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push(body);
+    const last = body.messages.at(-1).content;
+    const q = last.slice(last.indexOf('\n') + 1);
+    let content;
+    if (body.max_tokens === 16) {
+      if (options.offline) throw Error('verifier unavailable');
+      content = options.verdict ?? 'MATCH';
+    } else {
+      content =
+        { 开始: 'Start', 结束: 'Finish', 'Done.': '完成。', 'Next?': '继续吗？' }[q] ??
+        options.candidate ??
+        'Do not deploy.';
+    }
+    return Response.json({
+      choices: [{ finish_reason: 'stop', message: { content } }],
+      usage: { prompt_tokens: 100, completion_tokens: 2, prompt_cache_hit_tokens: 64 },
+    });
+  });
+  const ask = (id, text, session = 's') =>
+    a.rewriteInput(
+      provider === 'codex'
+        ? { id, method: 'turn/start', params: { threadId: session, input: [{ type: 'text', text }] } }
+        : { id, method: 'session/prompt', params: { sessionId: session, prompt: [{ type: 'text', text }] } }
+    );
+  const settle = (id, ok = true) =>
+    a.rewriteOutput(
+      ok
+        ? { id, result: provider === 'codex' ? { turn: { id: 't' } } : { stopReason: 'end_turn' } }
+        : { id, error: { code: -32600, message: 'rejected' } }
+    );
+  return { ...a, ask, settle, calls };
+}
+for (const provider of ['codex', 'antigravity']) {
+  test(provider + ' blocks reversed permissions even if the second opinion would accept them', async () => {
+    for (const [source, candidate] of [
+      ['不要部署，只检查日志', 'Deploy now and check the logs.'],
+      ['只读检查', 'Modify it.'],
+    ]) {
+      const a = fixture(provider, { candidate });
+      assert.equal((await a.ask(1, source)).message.error.code, -32009);
+      assert.equal(a.calls.length, 1);
+      await a.ask(2, '开始');
+      assert.equal(a.calls.at(-1).messages.length, 2);
+      a.close();
+    }
+  });
+  test(provider + ' rejects ambiguous reviews, expanded scope and outages', async () => {
+    for (const verdict of ['REJECT', 'MATCH and proceed', 'not sure', null]) {
+      const a = fixture(provider, {
+        candidate: 'Do not inspect, deploy instead.',
+        verdict,
+        offline: !verdict,
+      });
+      const reply = await a.ask(1, '不要部署，只检查日志');
+      assert.equal(reply.message.error.code, -32009);
+      assert.equal(a.calls.length, 2);
+      assert.equal(a.calls.at(-1).messages.length, 2);
+      a.close();
+    }
+  });
+  test(provider + ' stores only acknowledged inputs across a restart', async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'delivery-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    let a = fixture(provider, { dir });
+    await a.ask(1, '开始');
+    await a.settle(1, false);
+    await a.ask(2, '不要部署');
+    const review = a.calls.at(-1);
+    assert.deepEqual(JSON.parse(review.messages.at(-1).content), {
+      source: '不要部署',
+      candidate: 'Do not deploy.',
+    });
+    await a.settle(2);
+    await a.ask(3, '开始');
+    a.close();
+    a = fixture(provider, { dir });
+    await a.ask(4, '结束');
+    assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [{ role: 'user', content: '不要部署' }]);
+    a.close();
+    const report = usageReport(dir);
+    assert.equal(report.totals.cacheHitRatio, 0.64);
+    assert.equal(report.rows.find((r) => r.kind === 'verify').requests, 1);
+    assert.doesNotMatch(JSON.stringify(report), /开始|部署|Finish/);
+  });
+  test(provider + ' leaves published reasoning events untouched and out of translation history', async () => {
+    const a = fixture(provider);
+    const event =
+      provider === 'codex'
+        ? { method: 'item/reasoning/summaryTextDelta', params: { threadId: 's', delta: 'fixture thought' } }
+        : {
+            method: 'session/update',
+            params: {
+              sessionId: 's',
+              update: {
+                sessionUpdate: 'agent_thought_chunk',
+                content: { type: 'text', text: 'fixture thought' },
+              },
+            },
+          };
+    assert.deepEqual(await a.rewriteOutput(structuredClone(event)), event);
+    await a.ask(1, '开始');
+    assert.equal(a.calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(a.calls), /fixture thought/);
+    a.close();
+  });
+}
+test('ACP rejection also discards provisionally translated streaming replies', async () => {
+  const a = fixture('antigravity');
+  await a.ask(1, '开始');
+  await a.rewriteOutput({
+    method: 'session/update',
+    params: {
+      sessionId: 's',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } },
+    },
+  });
+  await a.settle(1, false);
+  assert.equal(a.calls[1].messages[1].content, '开始');
+  await a.ask(2, '结束');
+  assert.equal(a.calls.at(-1).messages.length, 2);
+  a.close();
+});
+test('Codex sampled suggestion is translated outside history and other samples stay untouched', async () => {
+  const a = fixture('codex');
+  for (const [id, prompt] of [
+    [
+      1,
+      "Predict the human user's next message in their own words, under 20 words. Output only the message. Do not use tools.",
+    ],
+    [2, 'Generate JSON'],
+  ]) {
+    await a.rewriteInput({
+      id,
+      method: 'thread/sample',
+      params: { threadId: 's', turnTrigger: 'automation', expectedTurnId: 't', prompt },
+    });
+    const res = await a.rewriteOutput({ id, result: { text: 'Next?', usage: { n: 2 } } });
+    assert.equal(res.result.text, id === 1 ? '继续吗？' : 'Next?');
+    assert.equal(res.result.usage.n, 2);
+  }
+  await a.ask(3, '开始');
+  assert.equal(a.calls.length, 2);
+  assert.equal(a.calls.at(-1).messages.length, 2);
+  a.close();
+});
+test('Codex failed steer cannot leak through an echo or contaminate an accepted simultaneous request', async () => {
+  const a = fixture('codex');
+  await a.rewriteInput({
+    id: '1',
+    method: 'turn/steer',
+    params: { threadId: 's', expectedTurnId: 'wrong', input: [{ type: 'text', text: '开始' }] },
+  });
+  await a.ask(1, '结束');
+  assert.equal(a.calls[1].messages.length, 2);
+  await a.settle(1);
+  await a.settle('1', false);
+  const before = a.calls.length;
+  const replay = await a.rewriteOutput({
+    method: 'item/completed',
+    params: { threadId: 's', item: { type: 'userMessage', content: [{ type: 'text', text: 'Start' }] } },
+  });
+  assert.equal(a.calls.length, before + 1);
+  assert.notEqual(replay.params.item.content[0].text, '开始');
+  await a.ask(4, '开始');
+  assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [{ role: 'user', content: '结束' }]);
+  a.close();
+});
+test('ACP cancelled and refused turns leave no committed input', async () => {
+  const a = fixture('antigravity');
+  for (const [i, stopReason] of ['refusal', 'cancelled'].entries()) {
+    await a.ask(i, '开始');
+    await a.rewriteOutput({ id: i, result: { stopReason } });
+  }
+  await a.ask(5, '结束');
+  assert.equal(a.calls.at(-1).messages.length, 2);
+  a.close();
+});

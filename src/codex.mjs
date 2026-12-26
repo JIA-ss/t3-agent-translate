@@ -1,3 +1,4 @@
+import { createSuggestions, isSuggestion } from './suggestions.mjs';
 // Only known App Server chat fields are eligible for translation.
 const turns = new Set(['turn/start', 'turn/steer']);
 const history = new Set([
@@ -45,6 +46,8 @@ export function createCodex({ translate, failureText }) {
   const sent = new Map();
   const lookups = new Map();
   const streams = new Map();
+  const local = createSuggestions(translate);
+  const suggestions = new Set();
   const seenItems = new Map();
   const compactedTurns = new Map();
   const safe = async (text, sessionId, meta) => {
@@ -56,7 +59,7 @@ export function createCodex({ translate, failureText }) {
     }
   };
   const key = (threadId, text) => JSON.stringify([threadId, text]);
-  async function input(message) {
+  async function input(message, accepted = (save) => save()) {
     const { method, params: p, id } = message;
     if (turns.has(method)) {
       if (!Array.isArray(p?.input) || p.input.length > 128) throw new Error('Unsupported input');
@@ -69,9 +72,20 @@ export function createCodex({ translate, failureText }) {
       }
       p.input.forEach((part, i) => {
         if (!mask[i]) return;
-        if (parts[i] !== part.text) boundedSet(sent, key(p.threadId, parts[i]), part.text);
+        if (parts[i] !== part.text) {
+          const original = part.text;
+          accepted(() => boundedSet(sent, key(p.threadId, parts[i]), original));
+        }
         part.text = parts[i];
       });
+    }
+    // T3 samples composer suggestions separately from turns. Other samples
+    // may be structured data and must remain byte-for-byte untouched.
+    const localReply = local.input(message);
+    if (localReply) return localReply;
+    if (isSuggestion(message)) {
+      if (suggestions.size >= 128) suggestions.delete(suggestions.values().next().value);
+      suggestions.add(id);
     }
     if (history.has(method) && id != null) boundedSet(lookups, id, { method, threadId: p?.threadId }, 512);
     return message;
@@ -104,6 +118,16 @@ export function createCodex({ translate, failureText }) {
 
   async function output(message) {
     const { method, params: p, result, id } = message;
+    if (
+      method === undefined &&
+      suggestions.delete(id) &&
+      typeof result?.text === 'string' &&
+      result.text.trim()
+    ) {
+      const suggestion = await safe(result.text);
+      result.text = suggestion === failureText ? '' : suggestion;
+      return message;
+    }
     if (method === undefined && lookups.has(id)) {
       const ref = lookups.get(id);
       lookups.delete(id);
@@ -189,11 +213,12 @@ export function createCodex({ translate, failureText }) {
       } else await item(it, p.threadId, method === 'item/started');
     }
     if (method === 'turn/completed' || method === 'turn/started') {
+      if (method === 'turn/completed') local.completed(p.threadId, p.turn);
       if (method === 'turn/completed')
         for (const [k, v] of streams) if (v.turn === p.turn?.id) streams.delete(k);
       if (Array.isArray(p.turn?.items)) for (const it of p.turn.items) await item(it, p.threadId, true);
     }
     return message;
   }
-  return { input, output };
+  return { input, output, close: local.close };
 }
