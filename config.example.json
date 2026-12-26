@@ -1,0 +1,13 @@
+{
+  "executables": {
+    "codex": "/absolute/path/to/codex",
+    "antigravity": "/absolute/path/to/agy",
+    "claude": "/absolute/path/to/claude"
+  },
+  "translator": {
+    "baseUrl": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "modelLanguage": "en",
+    "timeoutMs": 12000
+  }
+}

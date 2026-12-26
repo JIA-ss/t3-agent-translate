@@ -1,0 +1,152 @@
+// Only known App Server chat fields are eligible for translation.
+const turns = new Set(['turn/start', 'turn/steer']);
+const history = new Set([
+  'thread/read',
+  'thread/resume',
+  'thread/fork',
+  'thread/rollback',
+  'thread/turns/list',
+  'thread/items/list',
+]);
+const deltas = new Set(['item/agentMessage/delta', 'item/plan/delta']);
+const chatTypes = new Set(['agentMessage', 'plan']);
+
+function boundedSet(map, key, value, limit = 128) {
+  if (map.size >= limit && !map.has(key)) map.delete(map.keys().next().value);
+  map.set(key, value);
+}
+
+function validate(part) {
+  // Native skill and app references carry identifiers, not translatable prose.
+  if (
+    ['skill', 'mention'].includes(part?.type) &&
+    typeof part.name === 'string' &&
+    typeof part.path === 'string' &&
+    Object.keys(part).every((k) => ['name', 'path', 'type'].includes(k)) &&
+    !/\p{Script=Han}/u.test(part.name + part.path)
+  )
+    return false;
+  if (
+    part?.type !== 'text' ||
+    typeof part.text !== 'string' ||
+    part.text_elements?.length ||
+    part.textElements?.length
+  )
+    throw new Error('Unsupported prompt content');
+  // Machine frames belong to the harness. Never submit those for translation.
+  if (/^\s*(?:<external_|<environment_context>|<INSTRUCTIONS>|# AGENTS\.md\b|\[T3 Code:)/i.test(part.text)) {
+    if (/\p{Script=Han}/u.test(part.text)) throw new Error('Mixed machine context');
+    return false;
+  }
+  return true;
+}
+
+export function createCodex({ translate, failureText }) {
+  const sent = new Map();
+  const lookups = new Map();
+  const streams = new Map();
+  const safe = async (text) => {
+    if (!text) return text;
+    try {
+      return await translate(text, 'out');
+    } catch {
+      return failureText;
+    }
+  };
+  const key = (threadId, text) => JSON.stringify([threadId, text]);
+  async function input(message) {
+    const { method, params: p, id } = message;
+    if (turns.has(method)) {
+      if (!Array.isArray(p?.input) || p.input.length > 128) throw new Error('Unsupported input');
+      const mask = p.input.map(validate);
+      const parts = [];
+      for (let i = 0; i < p.input.length; i++) {
+        const part = p.input[i];
+        parts.push(mask[i] ? await translate(part.text, 'in') : part.text);
+      }
+      p.input.forEach((part, i) => {
+        if (!mask[i]) return;
+        if (parts[i] !== part.text) boundedSet(sent, key(p.threadId, parts[i]), part.text);
+        part.text = parts[i];
+      });
+    }
+    if (history.has(method) && id != null) boundedSet(lookups, id, { method, threadId: p?.threadId }, 512);
+    return message;
+  }
+
+  async function item(it, threadId) {
+    if (chatTypes.has(it?.type) && typeof it.text === 'string') it.text = await safe(it.text);
+    if (it?.type === 'userMessage' && Array.isArray(it.content)) {
+      for (const part of it.content) {
+        if (part?.type !== 'text' || typeof part.text !== 'string') continue;
+        const original = sent.get(key(threadId, part.text));
+        if (original != null) part.text = original;
+        else if (!/^\s*(?:<external_|\[T3 Code:)/.test(part.text)) part.text = await safe(part.text);
+      }
+    }
+  }
+
+  async function output(message) {
+    const { method, params: p, result, id } = message;
+    if (method === undefined && lookups.has(id)) {
+      const ref = lookups.get(id);
+      lookups.delete(id);
+      const threadId = result?.thread?.id ?? ref.threadId;
+      const entries = ref.method === 'thread/turns/list' ? result?.data : result?.thread?.turns;
+      const items = ref.method === 'thread/items/list' ? result?.data : [];
+      if (Array.isArray(entries))
+        for (const turn of entries) {
+          if (Array.isArray(turn.items)) for (const it of turn.items) await item(it, threadId);
+        }
+      if (Array.isArray(items)) for (const it of items) await item(it, threadId);
+    }
+    if (!p) return message;
+    if (deltas.has(method)) {
+      if (typeof p.delta !== 'string' || !p.itemId) return null;
+      const k = JSON.stringify([p.threadId, p.turnId, p.itemId]);
+      let state = streams.get(k);
+      if (!state) {
+        state = { turn: p.turnId, received: '', rendered: '', buffer: '' };
+        boundedSet(streams, k, state, 64);
+      }
+      // Emit complete paragraphs. Never translate an unfinished code fence.
+      if (state.received.length + state.buffer.length + p.delta.length > 64000) {
+        state.overflow = true;
+        return null;
+      }
+      if (state.overflow) return null;
+      state.buffer += p.delta;
+      if (!p.delta.includes('\n')) return null;
+      const end = state.buffer.lastIndexOf('\n\n');
+      if (end < 0) return null;
+      const chunk = state.buffer.slice(0, end + 2);
+      if ((chunk.match(/^(?: {0,3})(?:```|~~~)/gm) ?? []).length % 2 !== 0) return null;
+      state.buffer = state.buffer.slice(end + 2);
+      state.received += chunk;
+      p.delta = await safe(chunk);
+      state.rendered += p.delta;
+      return message;
+    }
+    if (method === 'item/completed' || method === 'item/started') {
+      const it = p.item;
+      const k = JSON.stringify([p.threadId, p.turnId, it?.id]);
+      const state = streams.get(k);
+      if (method === 'item/completed') streams.delete(k);
+      if (
+        state &&
+        chatTypes.has(it?.type) &&
+        typeof it.text === 'string' &&
+        it.text.startsWith(state.received)
+      ) {
+        it.text = state.rendered + (await safe(it.text.slice(state.received.length)));
+      } else await item(it, p.threadId);
+    }
+    if (method === 'turn/completed' || method === 'turn/started') {
+      if (method === 'turn/completed')
+        for (const [k, v] of streams) if (v.turn === p.turn?.id) streams.delete(k);
+      if (Array.isArray(p.turn?.items)) for (const it of p.turn.items) await item(it, p.threadId);
+    }
+    return message;
+  }
+  return { input, output };
+}

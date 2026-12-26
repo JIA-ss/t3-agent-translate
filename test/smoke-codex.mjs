@@ -1,0 +1,111 @@
+// Local transport test with the real Codex binary and two deterministic services.
+// No real credentials. Never use the caller's Codex home or any existing thread.
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { loopback, completion } from './loopback.mjs';
+
+const command = process.env.CODEX_BIN || execFileSync('which', ['codex'], { encoding: 'utf8' }).trim();
+const turns = [
+  ['只检查测试结果', 'Only inspect the tests.', 'Tests passed.', '测试通过。'],
+  ['不要部署', 'Do not deploy.', 'Nothing was deployed.', '未部署。'],
+];
+const dictionary = new Map(
+  turns.flatMap(([q, en, reply, zh]) => [
+    [q, en],
+    [reply, zh],
+  ])
+);
+const model = [];
+const translated = [];
+function handle(url, body, res, headers) {
+  if (url === '/v1/chat/completions') {
+    const input = body.messages[1].content;
+    translated.push(input);
+    if (!dictionary.has(input)) {
+      res.writeHead(503);
+      res.end();
+      return;
+    }
+    completion(res, dictionary.get(input));
+    return;
+  }
+  if (url !== '/v1/responses') {
+    res.writeHead(404);
+    res.end();
+    return;
+  }
+  const i = model.length;
+  model.push({ input: body.input, hasKey: JSON.stringify(headers).includes('synthetic-key') });
+  const text = turns[i]?.[2] ?? 'Unexpected inference';
+  const obj = {
+    id: 'msg_test_' + i,
+    role: 'assistant',
+    type: 'message',
+    content: [{ type: 'output_text', text }],
+  };
+  const id = 'resp_test_' + i;
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const emit = (type, data) =>
+    res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
+  emit('response.created', { response: { id, status: 'in_progress' } });
+  emit('response.output_item.added', { output_index: 0, item: { ...obj, content: [] } });
+  for (const delta of [text.slice(0, 3), text.slice(3)])
+    emit('response.output_text.delta', { output_index: 0, item_id: obj.id, content_index: 0, delta });
+  emit('response.output_item.done', { output_index: 0, item: obj });
+  emit('response.completed', {
+    response: {
+      id,
+      status: 'completed',
+      output: [obj],
+      usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
+    },
+  });
+  res.end();
+}
+
+const api = await loopback({ command, handle });
+try {
+  await api.call(1, 'initialize', {
+    clientInfo: { name: 't3-agent-translate-test', version: '0.1.0' },
+    capabilities: { experimentalApi: true },
+  });
+  api.send({ method: 'initialized', params: {} });
+  const { thread } = await api.call(2, 'thread/start', {
+    cwd: api.wd,
+    modelProvider: 'test-local',
+    sandbox: 'read-only',
+    ephemeral: true,
+  });
+  const params = (text) => ({ threadId: thread.id, input: [{ type: 'text', text }] });
+  for (const [i, [query, english, reply, chinese]] of turns.entries()) {
+    const start = api.events.length;
+    await api.call(3 + i, 'turn/start', params(query));
+    const result = await api.receive((m) => m.method === 'turn/completed');
+    assert.equal(result.params.turn.status, 'completed');
+    assert.equal(model.length, i + 1);
+    const wire = JSON.stringify(model[i].input);
+    assert.ok(wire.includes(english));
+    assert.ok(!wire.includes(query));
+    assert.ok(!model[i].hasKey);
+    if (i === 1) assert.ok(wire.includes(turns[0][2]) && !wire.includes(turns[0][3]));
+    const events = api.events.slice(start);
+    assert.ok(
+      !events.some((m) => JSON.stringify(m).includes(reply) || JSON.stringify(m).includes(english)),
+      'English chat leaked to display events'
+    );
+    const answers = events.filter(
+      (m) => m.method === 'item/completed' && m.params.item.type === 'agentMessage'
+    );
+    assert.equal(answers.at(-1)?.params.item.text, chinese);
+    assert.ok(!events.some((m) => m.method === 'item/agentMessage/delta' && m.params.delta.includes(reply)));
+    console.log('Turn', i + 1, 'English model input and Chinese display verified.');
+  }
+  api.send({ method: 'turn/start', id: 8, params: params('模拟故障') });
+  const error = await api.receive((m) => m.id === 8);
+  assert.equal(error.error.code, -32008);
+  assert.equal(model.length, 2);
+  assert.deepEqual(translated, [...dictionary.keys(), '模拟故障']);
+  console.log('English history restored. Translation outage blocked before model request.');
+} finally {
+  await api.close();
+}
