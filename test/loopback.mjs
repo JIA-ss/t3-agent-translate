@@ -15,6 +15,7 @@ export async function loopback({
   handle,
   env = {},
   timeout = 12000,
+  suggestions,
 }) {
   const home = await mkdtemp(join(tmpdir(), 't3-translate-fixture-'));
   const server = createServer(async (req, res) => {
@@ -42,7 +43,7 @@ export async function loopback({
     cfg,
     JSON.stringify({
       executables: { [provider]: command },
-      translator: { baseUrl, model: 'fake', timeoutMs: 1000, context },
+      translator: { baseUrl, model: 'fake', timeoutMs: 1000, context, suggestions },
     })
   );
   const wd = join(home, 'empty');
@@ -78,7 +79,7 @@ export async function loopback({
       DO_NOT_TRACK: '1',
       HTTPS_PROXY: 'http://127.0.0.1:1',
       HTTP_PROXY: 'http://127.0.0.1:1',
-      ...env,
+      ...(typeof env === 'function' ? env({ baseUrl, home }) : env),
     },
     stdio: 'pipe',
   });

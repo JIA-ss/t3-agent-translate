@@ -49,7 +49,7 @@ export async function executablePath(config, provider) {
 
 export function createAdapter(provider, settings, fetchImpl) {
   const translate = makeTranslator({ ...settings, provider }, fetchImpl);
-  const raw = adapters[provider]({ translate, failureText });
+  const raw = adapters[provider]({ translate, failureText, directSuggestion: settings.directSuggestion });
   const adapter = provider === 'antigravity' ? groupChunks(raw) : raw;
   // Keep original text and user echoes provisional until the CLI accepts the RPC.
   // ACP responds at the end of the turn. Flush its streamed output before settling.
@@ -113,13 +113,27 @@ export function createAdapter(provider, settings, fetchImpl) {
   };
 }
 
+// The official CLI offers this switch specifically for optional draft generation.
+// Respect a disabled switch and never alter unrelated launch flags.
+export function claudeSuggestionArgs(args) {
+  const i = args.findIndex((a) => a === '--prompt-suggestions' || a.startsWith('--prompt-suggestions='));
+  if (i < 0) return null;
+  const next = args[i + 1],
+    inline = args[i].includes('=');
+  const arg = inline ? args[i].slice(args[i].indexOf('=') + 1) : next;
+  if (!inline && (arg === undefined || arg.startsWith('--')))
+    return [...args.slice(0, i), '--prompt-suggestions', 'false', ...args.slice(i + 1)];
+  if (!['true', '1', 'yes', 'on'].includes(arg)) return null;
+  return [...args.slice(0, i), '--prompt-suggestions', 'false', ...args.slice(i + (inline ? 1 : 2))];
+}
+
 export async function launch(provider) {
   try {
     const args = process.argv.slice(2);
     const mode = invocation(provider, args);
     const config = await loadConfig();
     const executable = await executablePath(config, provider);
-    if (mode === 'chat' && provider !== 'claude' && config.checkCompatibility === true) {
+    if (mode === 'chat' && config.checkCompatibility === true) {
       const report = await probeCompatibility(provider, executable);
       if (!report.ok) {
         process.stderr.write('t3-agent-translate: incompatible CLI. Run the compat check before retrying.\n');
@@ -129,7 +143,15 @@ export async function launch(provider) {
     }
     const prepare =
       mode === 'chat'
-        ? async () => createAdapter(provider, await translationConfig(config.translator))
+        ? async () => {
+            const settings = await translationConfig(config.translator);
+            const translated =
+              provider === 'claude' && settings.suggestions === 'direct' && settings.context
+                ? claudeSuggestionArgs(args)
+                : null;
+            const adapter = createAdapter(provider, { ...settings, directSuggestion: !!translated });
+            return translated ? { ...adapter, args: translated } : adapter;
+          }
         : undefined;
     const env = { ...process.env };
     delete env.T3_TRANSLATE_API_KEY;

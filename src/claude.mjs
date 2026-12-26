@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { randomUUID } from 'node:crypto';
-import { LocalReply } from './framing.mjs';
+import { Batch, LocalReply } from './framing.mjs';
 
 const DEFAULT_FAILURE_TEXT = '[Translation failed]';
 const MAX_TURN_SESSIONS = 16;
@@ -133,7 +133,13 @@ function isPassThroughUserEnvelope(msg) {
  * stream-json traffic. Translates only ordinary user text, final assistant
  * text blocks, and successful result bodies.
  */
-export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } = {}) {
+export function createClaude({
+  translate,
+  failureText = DEFAULT_FAILURE_TEXT,
+  directSuggestion = false,
+} = {}) {
+  let suggestion;
+  const cancelSuggestion = () => suggestion?.abort();
   if (typeof translate !== 'function') {
     throw new TypeError('translate must be a function');
   }
@@ -393,6 +399,24 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
 
     if (isTopLevel) {
       resetTurnCaches(sessionKey);
+      try {
+        await translate.endClaude?.(sessionId, isSuccessResult);
+      } catch {
+        process.stderr.write('t3-agent-translate: could not save confirmed dialogue.\n');
+        return msg;
+      }
+      if (isSuccessResult && directSuggestion && translate.suggest && sessionId) {
+        cancelSuggestion();
+        const controller = (suggestion = new AbortController());
+        const draft = translate.suggest(sessionId, controller.signal).then(
+          (text) =>
+            text && !controller.signal.aborted
+              ? { type: 'prompt_suggestion', suggestion: text, uuid: randomUUID(), session_id: sessionId }
+              : null,
+          () => null
+        );
+        return new Batch([msg], draft);
+      }
     }
 
     return msg;
@@ -517,6 +541,11 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
       return msg;
     }
     try {
+      if (msg?.type === 'user' && !isPassThroughUserEnvelope(msg)) {
+        cancelSuggestion();
+        if (translate.stageClaude)
+          return await translate.stageClaude(readSessionId(msg) ?? initSessionId, () => translateInput(msg));
+      }
       return await translateInput(msg);
     } catch (error) {
       unbound = null;
@@ -570,6 +599,12 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
           if (initial && initSessionId) await initial.commit(initSessionId);
         }
         return msg;
+      case 'prompt_suggestion': {
+        if (directSuggestion) return null;
+        if (typeof msg.suggestion !== 'string' || !msg.suggestion.trim()) return msg;
+        const translated = await translateOutputSafe(msg.suggestion, undefined);
+        return translated.ok ? { ...msg, suggestion: translated.text } : null;
+      }
       case 'stream_event':
         return handleStreamEvent(msg);
       case 'assistant':
@@ -585,5 +620,5 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
     }
   }
 
-  return { input, output };
+  return { input, output, close: cancelSuggestion };
 }

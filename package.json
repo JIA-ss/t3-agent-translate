@@ -24,6 +24,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "smoke:claude": "node test/smoke-claude.mjs",
     "smoke:codex": "node test/smoke-codex.mjs",
     "compat": "node bin/doctor.mjs compat",
     "usage": "node bin/doctor.mjs usage",

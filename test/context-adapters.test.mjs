@@ -52,7 +52,7 @@ function bridge(name) {
     calls.push(messages);
     const q = messages.at(-1).content.split('\n').at(-1);
     if (q === '故障') throw Error('unavailable');
-    const content = { 检查: 'Inspect', Ready: '就绪', 再试: 'Retry', 继续: 'Continue', 不应记住: 'Discard' }[
+    const content = { 检查: 'Inspect', Ready: '就绪', 再试: 'Retry', 继续: 'Continue', 临时片段: 'Temporary fragment' }[
       q
     ];
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
@@ -96,7 +96,8 @@ for (const [name, format] of Object.entries(formats)) {
       }
       await blocked([text('检查'), { type: 'image', url: 'data:image/png;base64,xyz' }]);
       assert.equal(a.calls.length, 0);
-      await blocked([text('不应记住'), text('故障')]);
+      await blocked([text('临时片段'), text('故障')]);
+      assert.equal(a.calls.length, 2, 'the second part must reach the simulated outage');
       await a.rewriteInput(format.ask('abc', [text('继续')]));
       assert.equal(a.calls.at(-1).length, 2);
       a.close();

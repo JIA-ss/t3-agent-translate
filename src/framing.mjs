@@ -4,8 +4,9 @@ const MAX_FRAME = 32 * 1024 * 1024;
 const decoder = new TextDecoder('utf8', { fatal: true });
 
 export class Batch {
-  constructor(messages) {
+  constructor(messages, draft) {
     this.messages = messages;
+    if (draft) this.draft = draft;
   }
 }
 
@@ -55,6 +56,11 @@ export class JsonLines extends Transform {
     if (after === null) return;
     if (after instanceof Batch) {
       for (const response of after.messages) this.push(JSON.stringify(response) + '\n');
+      after.draft
+        ?.then((msg) => {
+          if (msg && !this.destroyed && !this.writableEnded) this.push(JSON.stringify(msg) + '\n');
+        })
+        .catch(() => {});
       return;
     }
     const value = JSON.stringify(after);

@@ -232,7 +232,10 @@ function makeCodexSchemas({
 }
 
 test('rejects unsupported providers and invalid executable paths with sanitized errors', async () => {
-  await assert.rejects(() => probeCompatibility('claude', '/usr/bin/env'), /^Error: unsupported_provider$/);
+  await assert.rejects(
+    () => probeCompatibility('unregistered', '/usr/bin/env'),
+    /^Error: unsupported_provider$/
+  );
   await assert.rejects(() => probeCompatibility('other', '/usr/bin/env'), /^Error: unsupported_provider$/);
   await assert.rejects(() => probeCompatibility('', '/usr/bin/env'), /^Error: unsupported_provider$/);
   await assert.rejects(() => probeCompatibility('codex', 'codex'), /^Error: invalid_executable$/);

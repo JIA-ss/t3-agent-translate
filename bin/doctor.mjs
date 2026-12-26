@@ -20,7 +20,7 @@ if (action === 'usage') {
     console.error('Usage unavailable. Check translator.usageDir and private storage permissions.');
     process.exitCode = 1;
   }
-} else if (action === 'compat' && ['codex', 'antigravity'].includes(provider)) {
+} else if (action === 'compat' && Object.hasOwn(commands, provider)) {
   try {
     const config = await loadConfig();
     const result = await probeCompatibility(provider, await executablePath(config, provider));
@@ -32,7 +32,7 @@ if (action === 'usage') {
   }
 } else if (action !== 'doctor' || !Object.hasOwn(commands, provider)) {
   console.log(
-    'Usage: t3-agent-translate doctor [codex|claude|antigravity] | compat [codex|antigravity] | usage'
+    'Usage: t3-agent-translate doctor [codex|claude|antigravity] | compat [codex|claude|antigravity] | usage'
   );
   process.exitCode = 2;
 } else {

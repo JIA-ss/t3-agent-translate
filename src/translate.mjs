@@ -208,7 +208,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       result = await request(single, undefined, kind);
       translated = validate(result);
     }
-    if (inbound && settings.provider !== 'claude') {
+    if (inbound) {
       await verifyInput(source, result, modelLanguage, request);
     }
     if (tx) {
@@ -258,11 +258,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
           history.use(id, async (tx) => {
             if (!tx) return;
             if (follow) await follow.before(tx);
-            for (const part of pending.state.pairs) {
-              compact(tx.state, settings.context.maxChars);
-              tx.state.pairs.push(part);
-              tx.dirty = true;
-            }
+            if (pending.state.pairs.length && !activePrompts.has(id))
+              activePrompts.set(id, pending.state.pairs);
           }),
       };
     };
@@ -286,6 +283,23 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         tx.dirty = true;
       }
     });
+  // Claude's stream-json user envelopes have no RPC id. Stage each group
+  // in memory and wait for the top-level result before making it durable.
+  if (history && settings.provider === 'claude') {
+    translate.stageClaude = (id, fn) =>
+      history.use(id, async (tx) => {
+        if (!tx) return fn();
+        const draft = [...(activePrompts.get(id) || [])];
+        tx.draft = draft;
+        const value = await fn();
+        if (draft.length) activePrompts.set(id, draft);
+        return value;
+      });
+    translate.endClaude = async (id, accepted) => {
+      const draft = activePrompts.get(id);
+      if (draft) await translate.settle(id, draft, accepted);
+    };
+  }
   if (follow)
     translate.compact = async (sessionId, event) => {
       // A broken local store must not drop a provider event or prevent a
@@ -296,7 +310,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         process.stderr.write('t3-agent-translate: compaction notification could not be stored.\n');
       }
     };
-  if (settings.provider === 'codex' && settings.suggestions === 'direct')
+  if (['codex', 'claude'].includes(settings.provider) && settings.suggestions === 'direct')
     translate.suggest = (id, signal) => suggest(history, id, request, signal);
   translate.clear = (id) => history?.clear(id);
   translate.close = () => {

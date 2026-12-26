@@ -57,6 +57,17 @@ for (const provider of ['codex', 'antigravity']) {
     for (const [source, candidate] of [
       ['不要部署，只检查日志', 'Deploy now and check the logs.'],
       ['只读检查', 'Modify it.'],
+      ['只查看记录', 'Change the records.'],
+      ['先不提交代码', 'Commit the code first.'],
+      ['暂不切换流量', 'Switch traffic now.'],
+      ['别碰这个分支', 'Touch this branch.'],
+      ['别关闭服务', 'Shut down the service.'],
+      ['不需要改代码', 'Change the code.'],
+      ['无需升级依赖', 'Upgrade dependencies.'],
+      ['暂停升级', 'Upgrade now.'],
+      ['不要部署', 'Deploy it without delay.'],
+      ['不要部署', 'Deploy with no delay.'],
+      ['不要部署', 'Deploy and avoid errors.'],
     ]) {
       const a = fixture(provider, { candidate });
       assert.equal((await a.ask(1, source)).message.error.code, -32009);
@@ -73,7 +84,7 @@ for (const provider of ['codex', 'antigravity']) {
         verdict,
         offline: !verdict,
       });
-      const reply = await a.ask(1, '不要部署，只检查日志');
+      const reply = await a.ask(1, '不要检查，先等确认');
       assert.equal(reply.message.error.code, -32009);
       assert.equal(a.calls.length, 2);
       assert.equal(a.calls.at(-1).messages.length, 2);
@@ -195,5 +206,77 @@ test('ACP cancelled and refused turns leave no committed input', async () => {
   }
   await a.ask(5, '结束');
   assert.equal(a.calls.at(-1).messages.length, 2);
+  a.close();
+});
+const claudeUser = (text, id = 's') => ({
+  type: 'user',
+  session_id: id,
+  message: { role: 'user', content: text },
+});
+test('Claude blocks a reversed instruction including an initial unbound input', async () => {
+  for (const id of ['', 's']) {
+    const a = fixture('claude', { candidate: 'Commit the code now.' });
+    await assert.rejects(a.rewriteInput(claudeUser('先不提交代码', id)), /input blocked/);
+    assert.equal(a.calls.length, 1);
+    a.close();
+  }
+});
+test('Claude drops rejected inputs and partial answers without passing thinking, error or tool text to translator', async () => {
+  for (const id of ['', 's']) {
+    const a = fixture('claude');
+    await a.rewriteInput(claudeUser('开始', id));
+    await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 's' });
+    const blocks = [
+      { type: 'thinking', thinking: 'private reasoning' },
+      { type: 'tool_use', name: 'tool', input: { log: 'private log' } },
+    ];
+    const response = await a.rewriteOutput({
+      type: 'assistant',
+      session_id: 's',
+      message: {
+        id: 'msg',
+        role: 'assistant',
+        content: [...structuredClone(blocks), { type: 'text', text: 'Done.' }],
+      },
+    });
+    assert.deepEqual(response.message.content.slice(0, 2), blocks);
+    assert.equal(a.calls[1].messages[1].content, '开始');
+    await a.rewriteOutput({
+      type: 'result',
+      session_id: 's',
+      is_error: true,
+      subtype: 'error_during_execution',
+      result: 'custom error',
+    });
+    await a.rewriteInput(claudeUser('结束'));
+    assert.equal(a.calls.at(-1).messages.length, 2);
+    assert.doesNotMatch(JSON.stringify(a.calls), /private reasoning|private log|custom error/);
+    a.close();
+  }
+});
+test('Claude success stores the input and final answer once across restart', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'claude-ack-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  let a = fixture('claude', { dir });
+  await a.rewriteInput(claudeUser('开始'));
+  await a.rewriteOutput({
+    type: 'assistant',
+    session_id: 's',
+    message: { role: 'assistant', id: 'a', content: [{ type: 'text', text: 'Done.' }] },
+  });
+  await a.rewriteOutput({
+    type: 'result',
+    session_id: 's',
+    is_error: false,
+    subtype: 'success',
+    result: 'Done.',
+  });
+  a.close();
+  a = fixture('claude', { dir });
+  await a.rewriteInput(claudeUser('结束'));
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), [
+    { role: 'user', content: '开始' },
+    { role: 'assistant', content: 'Done.' },
+  ]);
   a.close();
 });

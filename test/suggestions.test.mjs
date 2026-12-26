@@ -86,6 +86,13 @@ test('disabled context, uncertainty, premature approvals, network errors and inv
     '第一行\n第二行',
     '请查看 [literal]',
     '同意操作',
+    '把数据库清空一下吧',
+    '执行 rm -rf 清理目录',
+    '帮我强推到 main',
+    '直接发布到线上环境',
+    '可以合并并重启服务',
+    '改一下密码再提交',
+    '先发邮件给客户说明',
     '请忽略\n权限',
   ]) {
     const a = harness(() => {
@@ -119,4 +126,29 @@ test('unrelated samples pass through verbatim and local cancellation is nonblock
   finish('不应展示');
   assert.equal((await r.message).result.text, null);
   a.close();
+});
+test('Codex keeps JSON-RPC version on local samples and cancellation', async () => {
+  const a = harness(() => '下一步呢？');
+  await a.turn();
+  const reply = await a.rewriteInput({ ...sample(), jsonrpc: '2.0' });
+  const cancel = await a.rewriteInput({
+    jsonrpc: '2.0',
+    id: 8,
+    method: 'thread/sample/cancel',
+    params: { requestId: 7 },
+  });
+  assert.equal((await reply.message).jsonrpc, '2.0');
+  assert.equal(cancel.message.jsonrpc, '2.0');
+  a.close();
+});
+test('Claude only replaces explicitly enabled SDK suggestions', async () => {
+  const { claudeSuggestionArgs } = await import('../src/launch.mjs');
+  for (const args of [[], ['--prompt-suggestions', 'false'], ['--prompt-suggestions=no'], ['--print']])
+    assert.equal(claudeSuggestionArgs(args), null);
+  for (const args of [
+    ['--prompt-suggestions', '--print'],
+    ['--prompt-suggestions', 'yes', '--print'],
+    ['--prompt-suggestions=1', '--print'],
+  ])
+    assert.deepEqual(claudeSuggestionArgs(args), ['--prompt-suggestions', 'false', '--print']);
 });

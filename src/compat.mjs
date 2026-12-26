@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { usesWindowsCommandShell, windowsShellInputIsSafe } from './process.mjs';
 
-const PROVIDERS = new Set(['codex', 'antigravity']);
+const PROVIDERS = new Set(['codex', 'antigravity', 'claude']);
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MIN_TIMEOUT_MS = 50;
 const MAX_TIMEOUT_MS = 60_000;
@@ -19,6 +19,14 @@ const SUPPORTED_ACP_VERSIONS = new Set([1, 2]);
 const UTF8 = new TextDecoder('utf8', { fatal: true });
 
 function emptyChecks(provider) {
+  if (provider === 'claude')
+    return {
+      version: false,
+      streamInput: false,
+      streamOutput: false,
+      partialMessages: false,
+      promptSuggestions: false,
+    };
   if (provider === 'codex') {
     return {
       version: false,
@@ -677,6 +685,21 @@ async function probeAntigravity(executable, context) {
   };
 }
 
+async function probeClaude(executable, context) {
+  const checks = emptyChecks('claude');
+  const ver = await probeVersion(executable, context);
+  if (!ver.ok) return { ok: false, version: '', checks, error: ver.error };
+  checks.version = true;
+  const help = await runBuffered(executable, ['--help'], { ...context, maxStdoutBytes: 128 * 1024 });
+  const text = help.code === 0 && !help.overflow && !help.timedOut ? help.stdout.toString('utf8') : '';
+  checks.streamInput = /--input-format[\s\S]{0,450}stream-json/.test(text);
+  checks.streamOutput = /--output-format[\s\S]{0,450}stream-json/.test(text);
+  checks.partialMessages = text.includes('--include-partial-messages');
+  checks.promptSuggestions = text.includes('--prompt-suggestions');
+  const ok = Object.values(checks).every(Boolean);
+  return { ok, version: ver.version, checks, ...(ok ? {} : { error: 'incompatible' }) };
+}
+
 async function checkExecutable(executable) {
   if (usesWindowsCommandShell(executable) && !windowsShellInputIsSafe(executable)) return false;
   try {
@@ -717,6 +740,7 @@ export async function probeCompatibility(provider, executable, options) {
       env: buildProbeEnv(homeDir, tempDir),
       timeoutMs: clampTimeout(options),
     };
+    if (provider === 'claude') return await probeClaude(executable, context);
     return provider === 'codex'
       ? await probeCodex(executable, context)
       : await probeAntigravity(executable, context);

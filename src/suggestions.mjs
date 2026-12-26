@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { unsafeDraft } from './guard.mjs';
 import { LocalReply } from './framing.mjs';
 
 // This RPC is also used by other automation. Only take over the T3 composer
@@ -51,6 +52,7 @@ export async function suggest(history, threadId, request, signal) {
   if (
     signal.aborted ||
     result.length > 80 ||
+    unsafeDraft(result.normalize('NFKC')) ||
     !/\p{Script=Han}/u.test(result) ||
     /[\r\n⟦⟧`<>]|https?:|\[literal\]|@|批准|同意|授权|确认执行|直接部署|转账|打款|删除|退款|立即上线/iu.test(
       result
@@ -71,9 +73,10 @@ export function createSuggestions(translate) {
     input(msg) {
       if (!translate.suggest) return;
       const p = msg.params;
+      const version = msg.jsonrpc === '2.0' ? { jsonrpc: '2.0' } : {};
       if (msg.method === 'thread/sample/cancel' && pending.has(p?.requestId)) {
         pending.get(p.requestId).controller.abort();
-        return new LocalReply({ id: msg.id, result: {} });
+        return new LocalReply({ ...version, id: msg.id, result: {} });
       }
       if (['turn/start', 'turn/steer', 'thread/rollback'].includes(msg.method)) {
         cancel(p?.threadId);
@@ -82,6 +85,7 @@ export function createSuggestions(translate) {
       if (!isSuggestion(msg)) return;
       const { threadId, expectedTurnId: sourceTurnId } = p;
       const answer = (text = null) => ({
+        ...version,
         id: msg.id,
         result: {
           responseId: 'local-suggestion-' + randomUUID(),

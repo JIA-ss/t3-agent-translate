@@ -85,14 +85,16 @@ A phone connected to the same host and using that provider should see the host's
 
 ## Version 0.4 safeguards and diagnostics
 
-For translated Codex and Antigravity inputs, local checks catch clear losses of English negation and read-only limits. For potentially sensitive actions a second request asks the configured translation backend to compare the masked source and proposed translation without history. Uncertain, unavailable or negative verification blocks delivery with `-32009`. This costs extra time and tokens. Both passes can make the same mistake. Keep execution approvals in place. Text that already bypasses translation does not go through the verifier.
+For translated Codex, Claude Code and Antigravity inputs, local checks catch clear losses of English negation and read-only limits. For potentially sensitive actions a second request asks the configured translation backend to compare the masked source and proposed translation without history. Uncertain, unavailable or negative verification blocks delivery with `-32009`. This costs extra time and tokens. Both passes can make the same mistake. Keep execution approvals in place. Text that already bypasses translation does not go through the verifier.
 
-Rejected Codex start/steer requests and ACP prompts stay out of durable translation history. Codex commits on the CLI's acknowledgment, even if subsequent execution fails. ACP holds the current conversation in memory until the response arrives. A disconnect can drop unacknowledged text. Reasoning summaries, approvals and tool calls pass through unchanged outside the translation history. Quotations included in ordinary messages remain chat text.
+Rejected Codex start/steer requests, Claude Code turns and ACP prompts stay out of durable translation history. Codex commits on the CLI's acknowledgment, even if subsequent execution fails. ACP stages the turn until the response arrives. Claude Code waits for a successful top-level result. A disconnect can drop unacknowledged text. Reasoning summaries, approvals and tool calls pass through unchanged outside the translation history. Quotations included in ordinary messages remain chat text.
 
-Set top-level `"checkCompatibility": true` to check each new Codex or Antigravity chat process before use. A failed probe stops startup. The probe uses a temporary home and checks the Codex App Server schema or the ACP initialization handshake. It cannot confirm account access or cloud model availability. Manual commands are also available.
+Set top-level `"checkCompatibility": true` to check each new chat process before use. A failed probe stops startup. The probe uses a temporary home and checks the Codex App Server schema, Claude Code CLI flags or the ACP initialization handshake. It cannot confirm account access or cloud model availability. Manual commands are also available.
 
 ```sh
 npm run compat -- codex
+npm run compat -- claude
+npm run smoke:claude
 npm run compat -- antigravity
 npm run usage
 ```
@@ -110,6 +112,8 @@ Merge these optional fields into `translator`. Use a private directory dedicated
 ```
 
 - With Codex, `direct` handles recognized T3 composer suggestions on the host. The configured translator generates a Chinese draft in place of the main model sample. This requires history and a matching completed turn in the current process. It uses up to six masked dialogue entries totaling at most 4,000 UTF-16 units. It excludes tools, system rules and compaction summaries. Unsent drafts never enter history. Cancellation, timeout, missing context and failures produce no suggestion. The default `translate` keeps T3's sampling and translates the suggested text. Unrelated samples, streaming requests and unrecognized templates pass through.
+- Claude Code uses the same draft generator when the host explicitly supplies an enabled `--prompt-suggestions` flag with history and `direct`. The adapter turns that flag off for this process and sends a Chinese draft after a successful top-level result. It respects a disabled flag. Otherwise it translates the display text of native suggestions if received.
+- `npm run smoke:claude` runs the installed [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) against synthetic loopback endpoints in a temporary home. It checks two turns with stream-json, suggestion transport and a guarded input, without validating a live Claude subscription or T3 account.
 - `usageDir` enables a separate SQLite database with UTC day, provider, request kind, counts, failed service calls, elapsed time and reported usage. No message text, credentials or session identifiers are stored in these counters. Missing usage is reported separately. The cache ratio uses only inputs with paired cache data.
 - Pricing uses per-million-token rates. The example shows [DeepSeek Flash rates in CNY](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/). Update them as pricing changes. The report applies the two price scenarios separately to the same requests. It cannot account for the precise holiday schedule, reconcile invoices or estimate the coding agent's own bill.
 

@@ -182,6 +182,7 @@ test('Claude PostCompact through the CLI returns only the private acknowledgemen
     env: { TEST_COMPACT: '1' },
     timeout: 3500,
     handle: (url, body, res) => {
+      if (body.max_tokens === 16) return completion(res, 'MATCH');
       calls.push(body);
       completion(res, body.messages.at(-1).content.includes('测试') ? 'Only inspect the tests.' : '通过。');
     },
