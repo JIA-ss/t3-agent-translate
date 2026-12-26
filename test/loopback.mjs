@@ -134,3 +134,30 @@ export function completion(res, text) {
     JSON.stringify({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: text } }] })
   );
 }
+
+export function assistantEventStream(res, i, text, tokens = 5) {
+  const obj = {
+    id: 'msg_test_' + i,
+    role: 'assistant',
+    type: 'message',
+    content: [{ type: 'output_text', text }],
+  };
+  const id = 'resp_test_' + i;
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const emit = (type, data) =>
+    res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
+  emit('response.created', { response: { id, status: 'in_progress' } });
+  emit('response.output_item.added', { output_index: 0, item: { ...obj, content: [] } });
+  for (const delta of [text.slice(0, 3), text.slice(3)])
+    emit('response.output_text.delta', { output_index: 0, item_id: obj.id, content_index: 0, delta });
+  emit('response.output_item.done', { output_index: 0, item: obj });
+  emit('response.completed', {
+    response: {
+      id,
+      status: 'completed',
+      output: [obj],
+      usage: { input_tokens: tokens, output_tokens: 2, total_tokens: tokens + 2 },
+    },
+  });
+  res.end();
+}

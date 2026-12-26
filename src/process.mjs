@@ -107,13 +107,17 @@ export async function runProcess({
       child.once('error', reject);
       child.once('close', (code, signal) => resolve({ code, signal }));
     });
-    const responses = prepared?.rewriteOutput && new JsonLines(prepared.rewriteOutput);
-    // Use the same output queue as child replies, including under backpressure.
-    const reply = (message) => responses.push(Buffer.from(JSON.stringify(message) + '\n'));
+    // A private SDK callback is answered in the opposite direction, without
+    // exposing it to the host or interleaving writes within a JSON line.
+    const send = (stream, message) => stream.push(Buffer.from(JSON.stringify(message) + '\n'));
+    const responses =
+      prepared?.rewriteOutput &&
+      new JsonLines(prepared.rewriteOutput, undefined, (message) => send(requests, message));
+    const requests =
+      prepared?.rewriteInput &&
+      new JsonLines(prepared.rewriteInput, undefined, (message) => send(responses, message));
     pump(
-      prepared?.rewriteInput
-        ? pipeline(input, new JsonLines(prepared.rewriteInput, undefined, reply), child.stdin)
-        : pipeline(input, child.stdin),
+      prepared?.rewriteInput ? pipeline(input, requests, child.stdin) : pipeline(input, child.stdin),
       true
     );
     child.stdin.once('finish', () => {

@@ -12,7 +12,7 @@ T3 host → translation wrapper ↔ your translation backend
        original agent CLI ↔ its model provider
 ```
 
-**Scope: chat text only.** This is not a data loss prevention boundary. The agent can independently send project instructions, tool results, files, approval responses or other unmodified context to its provider. T3 may also use separate models for titles, voice cleanup and handoffs. A remote translator receives the text it translates in both directions. Use local inference for sensitive conversations. Read [Security and limitations](#security-and-limitations) before using a real account.
+**Scope: chat text and optional compaction summaries.** This is not a data loss prevention boundary. The agent can independently send project instructions, tool results, files, approval responses or other unmodified context to its provider. T3 may also use separate models for titles, voice cleanup and handoffs. A remote translator receives the text it translates in both directions and any enabled context. Use local inference for sensitive conversations. Read [Security and limitations](#security-and-limitations) before using a real account.
 
 ## Adapters
 
@@ -90,16 +90,30 @@ All three adapters use the same context engine. Put the following field inside `
 ```json
 {
   "context": {
-    "maxChars": 12000,
+    "compaction": "follow",
+    "maxChars": 48000,
     "stateDir": "/absolute/private/directory/for-translation-history"
   }
 }
 ```
 
 - **What reaches the translator.** A fixed instruction, the masked originals of earlier user and assistant messages in chronological order, and the current text with its target language. Earlier translations are for local display only. Plain messages already in the target language can become reference text on the next call. Structured tool results, reasoning, system instructions, attachments and images are excluded. Text copied into ordinary prose still counts as prose. The wrapper continues to block unsupported attachments.
-- **Long chats.** Only the last request label changes position. Historical records keep their roles, text and placeholder identities. At 12,000 history units by default (UTF-16 length plus eight per record), local trimming keeps a recent tail of up to one third of the budget and spends up to one sixth on earlier terminology statements and the opening topic. Selection is heuristic. A separate summarizer is not invoked. The current message is additional and has its own 32,000-unit limit. Prefix caching depends on the provider. Trimming, concurrent requests and cache eviction can reduce hits.
-- **Persistence.** Optional SQLite stores masked originals and translations locally in plaintext, partitioned by provider, native session, endpoint, model, language and translator credential. Use a private directory outside repositories (0700 on Unix, database 0600). Inactive sessions older than 30 days are removed when the store opens. A bounded replay archive per session keeps up to 512 displaced records and 128 KiB of their text. Stop the wrapper and remove its dedicated state directory to erase local history. Changing the key or model starts a fresh namespace. Memory mode retains up to 128 sessions.
+- **Local trimming** is the default when context is enabled without a compaction setting. At 12,000 history units (UTF-16 length plus eight per record), the wrapper selects recent messages and older terminology statements locally. No summary call is made. The current message has its own limit of 32,000 units.
+- **Follow mode** is opt-in. Set `context.compaction` to `"follow"` as above. The trigger is an observed completion, never just a typed slash command. A usable native summary becomes untrusted reference text in the translator's next requests. A later summary replaces it. The wrapper never feeds translation summaries back into the coding agent.
+- **No usable native summary.** A completion marker queues one extra request to the configured translation model, such as DeepSeek Flash, when the next live text is processed. This call uses the previous reference and this session's masked originals, without display translations, raw tool payloads or attachments. Its output is capped at 1,024 tokens. It may add latency and cost. A separate 48,000-unit default safety limit covers missing signals. Keep `maxChars` below your translation model's input budget. Existing explicit limits still apply.
+- **Limits and recovery.** A rejected or unavailable generated summary falls back to local trimming. A successful compaction changes the prefix, so cache hits may drop. The session tracks recent event identifiers and saves completed summaries independently of the next translation. A concurrent summary writer may temporarily block that session. After an interrupted attempt, the next operation following the timeout trims locally.
+- **Persistence.** Optional SQLite stores masked originals, translations and enabled summaries locally in plaintext, partitioned by provider, native session, endpoint, model, language and translator credential. Use a private directory outside repositories (0700 on Unix, database 0600). Inactive sessions older than 30 days are removed when the store opens. A bounded replay archive per session keeps up to 512 displaced records and 128 KiB of their text. Stop the wrapper and remove its dedicated state directory to erase local history. Changing the key or model starts a fresh namespace. Memory mode retains up to 128 sessions.
 - **Resume.** A stable provider session ID is required. Missing IDs, forks, portable handoffs and new native sessions may start without context. A cached replay does not append duplicate messages. Unrecognized historical text can be translated on its own without seeding live context. Failed language or placeholder validation with context retries just the current text once. Transport or credential errors do not retry. An invalid result never falls back to the source.
+
+### How each agent signals completion
+
+| Adapter | Source of the reference |
+| --- | --- |
+| Codex | [App Server](https://learn.chatgpt.com/docs/app-server) reports a completed `contextCompaction` item. Current versions normally provide only a marker. The wrapper does not read internal transcripts or forward encrypted compaction items. |
+| Claude Code | For follow mode only, the wrapper appends a [PostCompact](https://code.claude.com/docs/en/hooks#postcompact) callback to this SDK process. It consumes `compact_summary` and keeps existing hooks. A bare `compact_boundary` can schedule fallback. No global hooks or login settings are changed. |
+| Antigravity | When [ACP compaction updates](https://agentclientprotocol.com/protocol/v1/prompt-turn#session-compaction) are available, completed updates can include text or summary chunks. Runtime support varies. Without those notifications the safety limit applies. |
+
+**Privacy:** Native summaries can paraphrase files, logs and other context beyond chat. The filter rejects suspicious payloads and hides recognized literal spans. It cannot guarantee sensitive prose is absent. Use local trimming or a local translation backend if such text must stay on the host. Switching to local trimming excludes summaries from new translation requests.
 
 ## Security and limitations
 
@@ -115,9 +129,10 @@ All three adapters use the same context engine. Put the following field inside `
 npm test
 npm run stress:context
 npm run smoke:codex
+npm run smoke:compaction
 ```
 
-The first command runs deterministic tests, including synthetic peers for all three protocols. The offline stress test interleaves two sessions and reopens the local store. The Codex smoke test requires a local `codex` binary. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. No live provider, cloud translator or mobile acceptance test is claimed.
+The first command runs deterministic tests, including synthetic peers for all three protocols. The offline stress test interleaves two sessions and reopens the local store. The two smoke tests require a local `codex` binary. The compaction test exercises manual and automatic compaction with synthetic usage counts. The chat smoke test checks the regular conversation path. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. These checks do not validate a live coding service or mobile client.
 
 ## Credits
 

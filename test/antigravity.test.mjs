@@ -1159,3 +1159,129 @@ test('does not coalesce an in-flight replay call with a live call after replay e
     { text: 'Same', direction: 'out', meta: { sessionId: 'sess_race' } },
   ]);
 });
+
+function compactionFixture() {
+  const { translate, calls } = makeRecorder();
+  const completed = [];
+  translate.compact = async (sessionId, event) => completed.push({ sessionId, ...event });
+  const adapter = createAntigravity({ translate });
+  async function update(compactionId, patch, sessionId = 's') {
+    const msg = {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'compaction_update', compactionId, ...patch } },
+    };
+    const before = structuredClone(msg);
+    assert.deepEqual(await adapter.output(msg), before);
+  }
+  const chunk = (id, text) =>
+    update(id, { sessionUpdate: 'compaction_summary_chunk', content: { type: 'text', text } });
+  const done = (id, fields = {}, session) => update(id, { status: 'completed', ...fields }, session);
+  return { adapter, update, chunk, done, calls, completed, translate };
+}
+test('ACP compact summary is observed once per live session without translating the event', async () => {
+  const a = compactionFixture();
+  await a.done('one', { summary: [{ type: 'text', text: 'The glossary.' }] });
+  await a.done('one', { summary: [{ type: 'text', text: 'Late replacement.' }] });
+  await a.chunk('one', 'Late chunk');
+  await a.done('one', {}, 'second');
+  assert.equal(a.calls.length, 0);
+  assert.deepEqual(a.completed, [
+    { sessionId: 's', eventId: 'one', summary: 'The glossary.' },
+    { sessionId: 'second', eventId: 'one', summary: undefined },
+  ]);
+});
+
+test('ACP streamed summaries support replacement and explicit clearing', async () => {
+  const a = compactionFixture();
+  await a.update('chunk', { status: 'in_progress' });
+  await a.chunk('chunk', 'A ');
+  await a.chunk('chunk', 'term.');
+  await a.done('chunk');
+  await a.chunk('replace', 'Draft');
+  await a.update('replace', { summary: [{ type: 'text', text: 'Replaced.' }] });
+  assert.equal(a.completed.length, 1);
+  await a.done('replace');
+  assert.deepEqual(
+    a.completed.map((v) => v.summary),
+    ['A term.', 'Replaced.']
+  );
+  for (const [index, summary] of [
+    null,
+    [],
+    [{ type: 'image', data: 'hidden' }],
+    [{ type: 'text', text: 42 }],
+    'unexpected',
+  ].entries()) {
+    const id = 'empty-' + index;
+    await a.chunk(id, 'Discarded text');
+    await a.done(id, { summary });
+    assert.equal(a.completed.at(-1).eventId, id);
+    assert.equal(a.completed.at(-1).summary, undefined);
+  }
+});
+test('invalid session and compaction IDs and non-success terminal events are ignored', async () => {
+  const a = compactionFixture();
+  for (const v of [null, '  ', 7]) {
+    await a.done(v);
+    await a.done('same', {}, v);
+  }
+  for (const status of ['failed', 'cancelled', 'in_progress', '_new_status', null, 42]) {
+    const id = 'bad-' + String(status);
+    await a.update(id, { status });
+    if (['failed', 'cancelled'].includes(status)) await a.done(id);
+  }
+  assert.equal(a.completed.length, 0);
+  await a.done('same');
+  assert.equal(a.completed.length, 1);
+});
+test('load and resume history do not re-trigger compaction or suppress another session', async () => {
+  for (const method of ['session/load', 'session/resume']) {
+    const a = compactionFixture();
+    await a.adapter.input({ method, id: 9, params: { sessionId: 's' } });
+    await a.done('old');
+    await a.done('other', {}, 'second');
+    await a.adapter.output({ id: 9, result: {} });
+    await a.done('old');
+    await a.done('live');
+    assert.deepEqual(
+      a.completed.map((v) => v.eventId),
+      ['other', 'live']
+    );
+  }
+});
+test('a command or prose alone cannot signal successful compaction', async () => {
+  const a = compactionFixture();
+  await a.adapter.input({
+    method: 'session/prompt',
+    id: 1,
+    params: { sessionId: 's', prompt: [{ type: 'text', text: '/compact' }] },
+  });
+  for (const sessionUpdate of ['tool_call_update', 'agent_thought_chunk', 'agent_message_chunk']) {
+    await a.adapter.output({
+      method: 'session/update',
+      params: {
+        sessionId: 's',
+        update: {
+          sessionUpdate,
+          status: 'completed',
+          content: { type: 'text', text: 'Compaction complete.' },
+        },
+      },
+    });
+  }
+  await a.adapter.output({ id: 1, result: { stopReason: 'end_turn' } });
+  assert.deepEqual(a.completed, []);
+});
+test('oversize summaries and local observation errors never break ACP forwarding', async () => {
+  const a = compactionFixture();
+  await a.chunk('big', 'bad'.repeat(50000));
+  await a.done('big');
+  assert.equal(a.completed[0].summary, undefined);
+  a.translate.compact = async () => {
+    throw Error('store unavailable');
+  };
+  await a.done('throws');
+  delete a.translate.compact;
+  await a.done('disabled');
+});

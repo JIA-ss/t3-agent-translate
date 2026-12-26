@@ -5,7 +5,31 @@ const send = (m) => process.stdout.write(JSON.stringify(m) + '\n');
 if (process.env.T3_TRANSLATE_API_KEY || process.env.T3_TRANSLATE_CONFIG) process.exit(77);
 for await (const line of createInterface({ input: process.stdin })) {
   const msg = JSON.parse(line);
-  if (msg.method === 'session/prompt') {
+  if (msg.type === 'control_request' && msg.request?.subtype === 'initialize' && process.env.TEST_COMPACT) {
+    const hooks = msg.request.hooks;
+    if (hooks?.PostCompact?.[0]?.hookCallbackIds[0] !== 'external' || hooks?.PostCompact?.length !== 2)
+      process.exit(72);
+    send({ type: 'system', subtype: 'init', session_id: 'session-demo' });
+    send({
+      type: 'control_request',
+      request_id: 'local-cb',
+      request: {
+        subtype: 'hook_callback',
+        callback_id: hooks.PostCompact.at(-1).hookCallbackIds[0],
+        input: {
+          hook_event_name: 'PostCompact',
+          trigger: 'manual',
+          session_id: 'session-demo',
+          compact_summary: 'The basket is a queue.',
+          transcript_path: 'private-data',
+        },
+      },
+    });
+  } else if (msg.type === 'control_response' && process.env.TEST_COMPACT) {
+    if (msg.response.subtype !== 'success' || msg.response.request_id !== 'local-cb') process.exit(73);
+    send({ type: 'system', subtype: 'compact_boundary', session_id: 'session-demo', uuid: 'once' });
+    send({ type: 'control_response', response: { subtype: 'success', request_id: 'init', response: {} } });
+  } else if (msg.method === 'session/prompt') {
     const sessionId = msg.params.sessionId;
     const text = msg.params.prompt[0].text;
     if (!text.includes('Only inspect the tests.')) process.exit(71);

@@ -16,11 +16,12 @@ function historyOptions(value) {
   if (value === undefined || value === false) return null;
   if (value !== true && (!value || typeof value !== 'object' || Array.isArray(value)))
     throw Error('invalid context');
-  const { maxChars = 12000, stateDir } = value;
+  const { compaction = 'local', maxChars = compaction === 'follow' ? 48000 : 12000, stateDir } = value;
+  if (!['local', 'follow'].includes(compaction)) throw Error('invalid compaction mode');
   if (!Number.isInteger(maxChars) || maxChars < 1024 || maxChars > 250000) throw Error('invalid maxChars');
   if (stateDir !== undefined && (typeof stateDir !== 'string' || !path.isAbsolute(stateDir)))
     throw Error('use an absolute stateDir');
-  return { maxChars, stateDir };
+  return { maxChars, stateDir, compaction };
 }
 
 export function translatorSettings(value, key) {

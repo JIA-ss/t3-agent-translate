@@ -27,7 +27,9 @@ if (process.argv[2] !== 'doctor' || !Object.hasOwn(commands, provider)) {
       console.log(
         'Original chat history:',
         parsed.context.stateDir ? 'private local SQLite' : 'in memory',
-        '| trim at:',
+        '| compaction:',
+        parsed.context.compaction,
+        '| safety limit:',
         parsed.context.maxChars,
         'character units'
       );

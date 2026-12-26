@@ -1,3 +1,4 @@
+import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
 import { protect } from './protect.mjs';
 import { languages } from './config.mjs';
@@ -34,12 +35,17 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   const pending = new Map();
   const cache = new Map();
   const history = settings.context ? createHistory(settings) : null;
-  async function request(messages) {
+  const follow =
+    settings.context?.compaction === 'follow'
+      ? createCompaction({ history, settings, request, secrets })
+      : null;
+  async function request(messages, options) {
     const body = {
       model,
       stream: false,
       ...(deepseek ? { thinking: { type: 'disabled' } } : {}),
       messages,
+      ...options,
     };
     const result = await readReply(
       await fetchImpl(url, {
@@ -92,7 +98,10 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     }
     const live = tx && !meta.replay;
     if (bypass && !live) return text;
-    if (live) compact(tx.state, settings.context.maxChars);
+    if (live) {
+      if (follow) await follow.before(tx);
+      else compact(tx.state, settings.context.maxChars);
+    }
     const source = masked.trim();
     const role = inbound ? 'user' : 'assistant';
     if (bypass) {
@@ -177,8 +186,9 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       return {
         translate: (text) => run(text, 'in', pending),
         commit: (id) =>
-          history.use(id, (tx) => {
+          history.use(id, async (tx) => {
             if (!tx) return;
+            if (follow) await follow.before(tx);
             for (const part of pending.state.pairs) {
               compact(tx.state, settings.context.maxChars);
               tx.state.pairs.push(part);
@@ -188,6 +198,16 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       };
     };
   translate.atomic = (sessionId, fn) => (history ? history.use(sessionId, fn) : fn());
+  if (follow)
+    translate.compact = async (sessionId, event) => {
+      // A broken local store must not drop a provider event or prevent a
+      // private PostCompact acknowledgement. Never log the payload.
+      try {
+        await follow.notice(sessionId, event);
+      } catch {
+        process.stderr.write('t3-agent-translate: compaction notification could not be stored.\n');
+      }
+    };
   translate.clear = (id) => history?.clear(id);
   translate.close = () => history?.close();
   return translate;

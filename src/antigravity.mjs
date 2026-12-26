@@ -30,6 +30,14 @@
 //     returns an invalid value: emits `failureText` once for the failing chunk
 //     (suppressing subsequent chunks of the same failed message stream until a
 //     replay, upsert replacement, or turn boundary resets it).
+//   - Tracks ACP v1/v2 `compaction_update` and `compaction_summary_chunk`
+//     notifications per `(sessionId, compactionId)` and invokes
+//     `translate.compact?.(sessionId, { eventId, summary })` once per live
+//     completed compaction, skipping `session/load`/`session/resume` replay,
+//     incomplete/failed/cancelled/unknown statuses, and updates without a
+//     reliable `sessionId` or `compactionId`. Passes compaction messages through
+//     unchanged and does not infer compaction or summaries from ordinary chat,
+//     thoughts, tool outputs, or `/compact` prompt text.
 //   - Passes through chain-of-thought (`agent_thought*`), tool calls
 //     (`tool_call*`), user echoes (`user_message*`), and all other updates,
 //     requests, and responses untouched.
@@ -42,6 +50,10 @@ const MAX_MESSAGES_PER_SESSION = 8;
 const MAX_CACHE_ENTRIES_PER_MESSAGE = 8;
 const MAX_PENDING_PROMPTS = 500;
 const MAX_PENDING_REPLAYS = 100;
+const MAX_COMPACTIONS_PER_SESSION = 64;
+const MAX_COMPACTED_IDS_PER_SESSION = 256;
+const MAX_COMPACTION_SUMMARY_CHARS = 128 * 1024;
+const TERMINAL_FAILURE_COMPACTION_STATUSES = new Set(['failed', 'cancelled']);
 const UNSCOPED_SESSION = Symbol('unscoped');
 
 const LEADING_INSTRUCTION_TAGS = ['t3_code_instructions', 't3_code_orchestration_instructions'];
@@ -328,7 +340,51 @@ function createSessionState() {
   return {
     messages: new Map(), // messageId -> messageState
     unnamed: createMessageState(),
+    compactions: new Map(), // compactionId -> compactionState
+    compactedEventIds: new Map(), // compactionId -> true (bounded LRU dedup set)
   };
+}
+
+function createCompactionState() {
+  return {
+    status: 'in_progress',
+    summaryParts: [],
+    summaryChars: 0,
+    summaryUnusable: false,
+  };
+}
+
+function clearCompactionSummary(compaction, unusable = false) {
+  compaction.summaryParts = [];
+  compaction.summaryChars = 0;
+  compaction.summaryUnusable = unusable;
+}
+
+function appendCompactionSummaryBlock(compaction, block) {
+  if (compaction.summaryUnusable) return;
+  if (!isPlainObject(block) || typeof block.type !== 'string') {
+    clearCompactionSummary(compaction, true);
+    return;
+  }
+  if (block.type !== 'text') return;
+  if (typeof block.text !== 'string') {
+    clearCompactionSummary(compaction, true);
+    return;
+  }
+  if (compaction.summaryChars + block.text.length > MAX_COMPACTION_SUMMARY_CHARS) {
+    clearCompactionSummary(compaction, true);
+    return;
+  }
+  compaction.summaryParts.push(block.text);
+  compaction.summaryChars += block.text.length;
+}
+
+function extractCompactionSummary(compaction) {
+  if (compaction.summaryUnusable || compaction.summaryParts.length === 0) {
+    return undefined;
+  }
+  const joined = compaction.summaryParts.join('').trim();
+  return joined.length > 0 ? joined : undefined;
 }
 
 function resetStreamState(msgState) {
@@ -350,7 +406,7 @@ function resetTurnState(msgState) {
  * Creates a bidirectional ACP v1/v2 message translator for local Antigravity.
  *
  * @param {object} options
- * @param {(text: string, direction: 'in' | 'out', context: { sessionId: string | undefined, replay?: true }) => Promise<string>} options.translate
+ * @param {(text: string, direction: 'in' | 'out', context: { sessionId: string | undefined, replay?: true }) => Promise<string> & { compact?: (sessionId: string, event: { eventId: string | undefined, summary: string | undefined }) => Promise<unknown> | unknown }} options.translate
  * @param {string} [options.failureText]
  * @returns {{ input(msg: unknown): Promise<unknown>, output(msg: unknown): Promise<unknown> }}
  */
@@ -384,6 +440,89 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       lruSet(session.messages, messageId, state, MAX_MESSAGES_PER_SESSION);
     }
     return state;
+  }
+
+  function getCompactionState(session, compactionId) {
+    let state = lruGet(session.compactions, compactionId);
+    if (!state) {
+      state = createCompactionState();
+      lruSet(session.compactions, compactionId, state, MAX_COMPACTIONS_PER_SESSION);
+    }
+    return state;
+  }
+
+  async function handleCompactionUpdate(sessionId, update, replay) {
+    if (sessionId === undefined || !translate.compact) return;
+    if (typeof update.compactionId !== 'string' || update.compactionId.trim().length === 0) {
+      return;
+    }
+
+    const compactionId = update.compactionId;
+
+    if (getSession(sessionId).compactedEventIds.has(compactionId)) return;
+    if (update.sessionUpdate === 'compaction_summary_chunk') {
+      const session = getSession(sessionId);
+      const compaction = getCompactionState(session, compactionId);
+      appendCompactionSummaryBlock(compaction, update.content);
+      return;
+    }
+
+    // ACP v1 requires `status`; ACP v2 treats omitted `status` as unchanged
+    // and `null` as resetting to `in_progress`. Unknown enum values remain
+    // opaque and never trigger compaction. Validate before mutating state.
+    const hasStatusPatch = Object.hasOwn(update, 'status') && update.status !== undefined;
+    let nextStatus;
+    if (hasStatusPatch) {
+      if (update.status === null) {
+        nextStatus = 'in_progress';
+      } else if (typeof update.status === 'string' && update.status.trim().length > 0) {
+        nextStatus = update.status;
+      } else {
+        return;
+      }
+    }
+
+    const session = getSession(sessionId);
+    const compaction = getCompactionState(session, compactionId);
+
+    // Apply `summary` patch before checking completion status so a single
+    // completed notification with `summary` forwards the authoritative text.
+    if (Object.hasOwn(update, 'summary') && update.summary !== undefined) {
+      if (update.summary === null) {
+        clearCompactionSummary(compaction, false);
+      } else if (Array.isArray(update.summary)) {
+        clearCompactionSummary(compaction, false);
+        for (const block of update.summary) {
+          appendCompactionSummaryBlock(compaction, block);
+        }
+      } else {
+        clearCompactionSummary(compaction, true);
+      }
+    }
+
+    if (
+      hasStatusPatch &&
+      !TERMINAL_FAILURE_COMPACTION_STATUSES.has(compaction.status) &&
+      compaction.status !== 'completed'
+    ) {
+      compaction.status = nextStatus;
+    }
+
+    if (compaction.status !== 'completed') {
+      return;
+    }
+    session.compactions.delete(compactionId);
+    lruSet(session.compactedEventIds, compactionId, true, MAX_COMPACTED_IDS_PER_SESSION);
+    if (replay) {
+      return;
+    }
+
+    const summary = extractCompactionSummary(compaction);
+    try {
+      await translate.compact?.(sessionId, { eventId: compactionId, summary });
+    } catch {
+      // Never drop or corrupt protocol notifications if translator compaction fails.
+    }
   }
 
   function clearSessionFailures(sessionKey) {
@@ -679,6 +818,11 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     const replay = isReplayingSession(sessionId);
     const update = msg.params.update;
     const kind = update.sessionUpdate;
+
+    if (kind === 'compaction_update' || kind === 'compaction_summary_chunk') {
+      await handleCompactionUpdate(sessionId, update, replay);
+      return msg;
+    }
 
     if (TURN_BOUNDARY_UPDATES.has(kind) || (kind === 'state_update' && update.state === 'idle')) {
       const session = lruGet(sessions, sessionKey);

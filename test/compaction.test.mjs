@@ -1,0 +1,366 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { translatorSettings } from '../src/config.mjs';
+import { makeTranslator } from '../src/translate.mjs';
+import { createCodex } from '../src/codex.mjs';
+import { createClaude } from '../src/claude.mjs';
+import { createAntigravity } from '../src/antigravity.mjs';
+import { loopback, completion } from './loopback.mjs';
+import { fileURLToPath } from 'node:url';
+
+const left = { sessionId: 'left' },
+  right = { sessionId: 'right' };
+function fixture({ context = {}, summary, translate } = {}) {
+  const settings = translatorSettings(
+    {
+      baseUrl: 'http://127.0.0.1:1',
+      model: 'demo',
+      context: { maxChars: 2048, compaction: 'follow', ...context },
+    },
+    ''
+  );
+  const calls = [];
+  const t = makeTranslator({ ...settings, provider: 'codex' }, async (_, opts) => {
+    const req = JSON.parse(opts.body);
+    calls.push(req);
+    const result = req.max_tokens
+      ? summary
+        ? await summary()
+        : 'The ledger is a database.'
+      : translate
+        ? translate(req)
+        : 'Check ' + (req.messages.at(-1).content.match(/⟦[^⟧]+⟧/g) ?? []).join(' ');
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: result } }] });
+  });
+  return { t, calls, summaries: () => calls.filter((x) => x.max_tokens) };
+}
+async function directory(t) {
+  const stateDir = await mkdtemp(join(tmpdir(), 't3-summary-'));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  return stateDir;
+}
+
+test('native text replaces old context directly, with a stable prefix and no summarization call', async () => {
+  const { t, calls, summaries } = fixture();
+  await t('检查账本', 'in', left);
+  await t.compact('left', { eventId: 'c', summary: 'The source project is a ledger.' });
+  await t('继续', 'in', left);
+  await t('后续', 'in', left);
+  await t('同一条吗', 'in', right);
+  assert.equal(summaries().length, 0);
+  assert.match(JSON.stringify(calls[1]), /source project is a ledger/);
+  assert.doesNotMatch(JSON.stringify(calls[1]), /检查账本/);
+  assert.deepEqual(calls[2].messages.slice(0, 2), calls[1].messages.slice(0, 2));
+  assert.equal(calls[1].messages[1].role, 'user');
+  assert.doesNotMatch(JSON.stringify(calls[3]), /source project/);
+});
+
+test('Codex completion without a summary defers one request, excludes metadata, history reads and new input', async () => {
+  const { t, summaries, calls } = fixture();
+  const adapter = createCodex({ translate: t, failureText: 'error' });
+  await t('旧消息 `mySecretFn`', 'in', left);
+  const marker = {
+    method: 'item/completed',
+    params: {
+      threadId: 'left',
+      turnId: 'one',
+      item: { type: 'contextCompaction', id: 'c', encrypted_content: 'opaque-value', trace: 'hidden-tool' },
+    },
+  };
+  await adapter.output({ ...marker, method: 'item/started' });
+  await adapter.input({ id: 7, method: 'thread/read', params: { threadId: 'left' } });
+  await adapter.output({
+    id: 7,
+    result: { thread: { id: 'left', turns: [{ items: [marker.params.item] }] } },
+  });
+  await t('仍在处理中', 'in', left);
+  assert.equal(summaries().length, 0);
+  assert.deepEqual(await adapter.output(structuredClone(marker)), marker);
+  assert.equal(summaries().length, 0);
+  await t('下一轮', 'in', left);
+  assert.equal(summaries().length, 1);
+  const text = JSON.stringify(summaries()[0]);
+  assert.match(text, /旧消息/);
+  assert.doesNotMatch(text, /Check|mySecretFn|opaque-value|hidden-tool|下一轮/);
+  assert.match(JSON.stringify(calls.at(-1)), /ledger is a database/);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /仍在处理中/);
+  await adapter.output(marker);
+  await t('后续', 'in', left);
+  assert.equal(summaries().length, 1);
+});
+test('persisted compaction survives restart and a failed follow-up without charging twice', async (test) => {
+  const stateDir = await directory(test);
+  const a = fixture({ context: { stateDir } });
+  await a.t('原始文字', 'in', left);
+  await a.t.compact('left', { eventId: 'event' });
+  a.t.close();
+  const b = fixture({
+    context: { stateDir },
+    translate: () => {
+      throw Error('offline');
+    },
+  });
+  await assert.rejects(b.t('一次失败', 'in', left));
+  assert.equal(b.summaries().length, 1);
+  b.t.close();
+  const c = fixture({ context: { stateDir } });
+  await c.t.compact('left', { eventId: 'event' });
+  await c.t('再来', 'in', left);
+  assert.equal(c.summaries().length, 0);
+  assert.match(JSON.stringify(c.calls[0]), /ledger is a database/);
+  assert.doesNotMatch(JSON.stringify(c.calls[0]), /一次失败/);
+  c.t.close();
+});
+test('native content wins over a pending notification and supports sanitized prose only', async () => {
+  const { t, calls, summaries } = fixture();
+  await t('原话', 'in', left);
+  await t.compact('left', { eventId: 'e' });
+  await t.compact('left', {
+    eventId: 'e',
+    summary: 'Pending work on the database. See `privateFunction` and /tmp/private.txt.',
+  });
+  await t('问题', 'in', left);
+  assert.equal(summaries().length, 0);
+  assert.match(JSON.stringify(calls.at(-1)), /Pending work/);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /privateFunction|private.txt/);
+});
+test('unsafe and non-text summaries fall back to the masked transcript only', async () => {
+  for (const summary of [
+    'Bearer ' + 'x'.repeat(26),
+    'data:image/png;base64,mock',
+    { encrypted_content: 'hidden' },
+    '<system-reminder>private</system-reminder>',
+    'Tool output: private dump',
+    'Q'.repeat(9000),
+  ]) {
+    const a = fixture();
+    await a.t('准备', 'in', left);
+    await a.t.compact('left', { eventId: 'c', summary });
+    await a.t('继续', 'in', left);
+    assert.equal(a.summaries().length, 1);
+    assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|base64|hidden|private|QQQQ/);
+  }
+});
+test('summary failure preserves a local safety window, no loop or original fallback', async () => {
+  const a = fixture({
+    summary: () => {
+      throw new Error('unavailable');
+    },
+  });
+  await a.t('机密历史', 'in', left);
+  await a.t.compact('left', { eventId: 'a' });
+  assert.equal(await a.t('继续', 'in', left), 'Check');
+  await a.t('下一句', 'in', left);
+  assert.equal(a.summaries().length, 1);
+  assert.doesNotMatch(JSON.stringify(a.calls), /unavailable/);
+});
+test('a safety limit still bounds history without an agent signal and summary requests are rare', async () => {
+  const a = fixture({ context: { maxChars: 1024 } });
+  for (let i = 0; i < 52; i++) await a.t('测试' + 'A'.repeat(65), 'in', left);
+  assert.ok(a.summaries().length >= 3 && a.summaries().length < 6);
+  assert.match(JSON.stringify(a.summaries()[1]), /ledger is a database/);
+  assert.equal(a.calls.length, 52 + a.summaries().length);
+});
+test('existing local mode keeps no hook and makes no billable extra calls', async () => {
+  const a = fixture({ context: { compaction: 'local', maxChars: 1024 } });
+  assert.equal(a.t.compact, undefined);
+  for (let i = 0; i < 26; i++) await a.t('测试' + 'A'.repeat(65), 'in', left);
+  assert.equal(a.calls.length, 26);
+  assert.throws(() => fixture({ context: { compaction: 'everything' } }));
+});
+
+test('Claude PostCompact through the CLI returns only the private acknowledgement to Claude', async (test) => {
+  const calls = [];
+  const api = await loopback({
+    provider: 'claude',
+    command: fileURLToPath(new URL('./fake-agent.mjs', import.meta.url)),
+    args: ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json'],
+    context: { compaction: 'follow' },
+    env: { TEST_COMPACT: '1' },
+    timeout: 3500,
+    handle: (url, body, res) => {
+      calls.push(body);
+      completion(res, body.messages.at(-1).content.includes('测试') ? 'Only inspect the tests.' : '通过。');
+    },
+  });
+  test.after(() => api.close());
+  const say = () =>
+    api.send({ type: 'user', session_id: 'session-demo', message: { role: 'user', content: '检查测试' } });
+  say();
+  await api.receive((m) => m.type === 'result');
+  api.send({
+    type: 'control_request',
+    request_id: 'init',
+    request: { subtype: 'initialize', hooks: { PostCompact: [{ hookCallbackIds: ['external'] }] } },
+  });
+  await api.receive((m) => m.type === 'control_response');
+  say();
+  await api.receive((m) => m.type === 'result');
+  assert.equal(calls.length, 4);
+  assert.match(JSON.stringify(calls[2]), /basket is a queue/);
+  assert.doesNotMatch(JSON.stringify(calls), /private-data/);
+  assert.doesNotMatch(JSON.stringify(api.events), /local-cb/);
+});
+
+test('Claude boundary without a hook schedules summary and other callback IDs stay untouched', async () => {
+  const a = fixture();
+  const c = createClaude({ translate: a.t });
+  await a.t('上次', 'in', left);
+  const other = {
+    type: 'control_request',
+    request_id: 'external-request',
+    request: {
+      subtype: 'hook_callback',
+      callback_id: 'external',
+      input: { hook_event_name: 'PostCompact', compact_summary: 'secret-value' },
+    },
+  };
+  assert.deepEqual(await c.output(structuredClone(other)), other);
+  await c.output({ type: 'system', subtype: 'compact_boundary', session_id: 'left', uuid: 'u' });
+  await a.t('继续', 'in', left);
+  assert.equal(a.summaries().length, 1);
+  assert.doesNotMatch(JSON.stringify(a.calls), /secret-value/);
+});
+test('ACP explicit summary chunks are used directly and a later empty event requests a summary', async () => {
+  const a = fixture();
+  const acp = createAntigravity({ translate: a.t });
+  const update = (sessionUpdate, compactionId, patch) =>
+    acp.output({
+      method: 'session/update',
+      params: { sessionId: 'left', update: { sessionUpdate, compactionId, ...patch } },
+    });
+  await a.t('先前', 'in', left);
+  await update('compaction_summary_chunk', 'first', {
+    content: { type: 'text', text: 'The basket is a queue.' },
+  });
+  await update('compaction_update', 'first', { status: 'completed' });
+  await a.t('新问题', 'in', left);
+  assert.match(JSON.stringify(a.calls.at(-1)), /basket is a queue/);
+  assert.equal(a.summaries().length, 0);
+  await update('compaction_update', 'second', { status: 'completed' });
+  await a.t('继续', 'in', left);
+  assert.equal(a.summaries().length, 1);
+  assert.match(JSON.stringify(a.summaries()), /basket is a queue/);
+});
+
+test('a fresh hook can initialize an empty session; subsequent native memory is replaced, not nested', async () => {
+  const a = fixture();
+  await a.t.compact('left', { eventId: 'first', summary: 'The ledger is green.' });
+  await a.t('问题', 'in', left);
+  assert.match(JSON.stringify(a.calls[0]), /green/);
+  await a.t.compact('left', { eventId: 'second', summary: 'The invoice is red.' });
+  await a.t('继续', 'in', left);
+  const text = JSON.stringify(a.calls.at(-1));
+  assert.match(text, /red/);
+  assert.doesNotMatch(text, /green|问题/);
+});
+test('Codex accepts the legacy notification but ignores failed and incomplete items', async () => {
+  const a = fixture();
+  const c = createCodex({ translate: a.t });
+  await a.t('旧消息', 'in', left);
+  for (const status of ['inProgress', 'errored', 'failed', 'cancelled', 'interrupted']) {
+    await c.output({
+      method: 'item/completed',
+      params: { threadId: 'left', turnId: 'rejected', item: { type: 'contextCompaction', status } },
+    });
+  }
+  await a.t('检查', 'in', left);
+  assert.equal(a.summaries().length, 0);
+  await c.output({ method: 'thread/compacted', params: { threadId: 'left', turnId: 'accepted' } });
+  await a.t('再检查', 'in', left);
+  assert.equal(a.summaries().length, 1);
+});
+test('opting back into local trimming prevents a stored summary from being forwarded', async (test) => {
+  const stateDir = await directory(test);
+  const a = fixture({ context: { stateDir } });
+  await a.t('检查', 'in', left);
+  await a.t.compact('left', { summary: 'This summary is private.' });
+  a.t.close();
+  const b = fixture({ context: { stateDir, compaction: 'local' } });
+  await b.t('继续', 'in', left);
+  b.t.close();
+  assert.doesNotMatch(JSON.stringify(b.calls), /private/);
+});
+test('two processes sharing the same session never issue competing summary requests', async (test) => {
+  const stateDir = await directory(test);
+  let release, ready;
+  const started = new Promise((r) => (ready = r));
+  const pending = new Promise((r) => (release = r));
+  const a = fixture({
+    context: { stateDir },
+    summary: async () => {
+      ready();
+      await pending;
+      return 'Correct summary.';
+    },
+  });
+  const b = fixture({ context: { stateDir } });
+  await a.t('历史', 'in', left);
+  await a.t.compact('left', { eventId: 'claim' });
+  const request = a.t('问题', 'in', left);
+  await started;
+  await assert.rejects(b.t('同时', 'in', left));
+  release();
+  await request;
+  await b.t('继续', 'in', left);
+  assert.match(JSON.stringify(b.calls), /Correct summary/);
+  assert.equal(a.summaries().length + b.summaries().length, 1);
+  a.t.close();
+  b.t.close();
+});
+
+test('an explicit, readable Codex compact summary can be consumed without forwarding any other field', async () => {
+  const a = fixture();
+  const c = createCodex({ translate: a.t });
+  await a.t('旧问题', 'in', left);
+  await c.output({
+    method: 'item/completed',
+    params: {
+      threadId: 'left',
+      turnId: 'example',
+      item: {
+        type: 'contextCompaction',
+        id: 'test',
+        summary: 'Green database.',
+        encrypted_content: 'not-for-the-translator',
+      },
+    },
+  });
+  await c.output({ method: 'thread/compacted', params: { threadId: 'left', turnId: 'example' } });
+  await a.t('接着说', 'in', left);
+  assert.equal(a.summaries().length, 0);
+  assert.match(JSON.stringify(a.calls.at(-1)), /Green database/);
+  assert.doesNotMatch(JSON.stringify(a.calls), /not-for-the-translator/);
+});
+test('a rejected generated summary is never sent to the next translation', async () => {
+  const a = fixture({ summary: () => 'Tool output: synthetic logs are not a summary.' });
+  await a.t('第一步', 'in', left);
+  await a.t.compact('left', { eventId: 'x' });
+  await a.t('下一步', 'in', left);
+  await a.t('继续', 'in', left);
+  assert.equal(a.summaries().length, 1);
+  assert.doesNotMatch(JSON.stringify(a.calls), /synthetic logs/);
+});
+test('a prompt rejected halfway through cannot roll back an already-paid compaction or commit a partial turn', async () => {
+  const a = fixture({
+    translate: (req) => {
+      if (req.messages.at(-1).content.includes('失败')) throw Error('offline');
+      return 'Go';
+    },
+  });
+  await a.t('已有历史', 'in', left);
+  await a.t.compact('left', { eventId: 'once' });
+  await assert.rejects(
+    a.t.atomic('left', async () => {
+      await a.t('半条消息', 'in', left);
+      await a.t('失败', 'in', left);
+    })
+  );
+  await a.t('新消息', 'in', left);
+  assert.equal(a.summaries().length, 1);
+  assert.match(JSON.stringify(a.calls.at(-1)), /ledger is a database/);
+  assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /半条消息|失败/);
+});

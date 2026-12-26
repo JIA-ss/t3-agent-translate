@@ -76,3 +76,62 @@ try {
   translate.close();
   await rm(stateDir, { recursive: true, force: true });
 }
+
+// Alternate a native summary and a signal-only completion. Repeat each event
+// after reopening the database to exercise persisted de-duplication.
+const followDir = await mkdtemp(join(tmpdir(), 't3-follow-stress-'));
+const follow = translatorSettings(
+  { baseUrl: 'http://localhost:1/v1', model: 'stub', context: { compaction: 'follow', stateDir: followDir } },
+  ''
+);
+let requests = 0,
+  native = 0,
+  generated = 0,
+  activeSummary = '',
+  expected = '';
+function followOpen() {
+  return makeTranslator({ ...follow, provider: 'codex' }, async (_, opts) => {
+    const { messages, max_tokens } = JSON.parse(opts.body);
+    if (max_tokens) {
+      const data = JSON.parse(messages.at(-1).content);
+      assert.equal(data.conversation.length, 200);
+      assert.equal(data.previous, activeSummary);
+      assert.doesNotMatch(JSON.stringify(data), /TRANSLATED|sensitiveFn/);
+      generated++;
+      activeSummary = expected;
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: expected } }] });
+    }
+    requests++;
+    const context = messages.slice(1, -1);
+    const inbound = messages.at(-1).content.startsWith('Translate into English');
+    if (expected) assert.ok(context[0].content.endsWith(expected));
+    assert.ok(context.length <= 200);
+    const markers = messages.at(-1).content.match(/⟦[^⟧]*⟧/g) ?? [];
+    const content = [inbound ? 'TRANSLATED safe prompt' : 'TRANSLATED 译文', ...markers].join(' ');
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+}
+translate = followOpen();
+try {
+  for (let i = 0; i < 1000; i++) {
+    if (i > 0 && i % 100 === 0) {
+      const eventId = 'test-' + i;
+      expected = 'Reference ' + String.fromCharCode(65 + i / 100);
+      const summary = i % 200 === 0 ? undefined : expected;
+      if (summary) {
+        native++;
+        activeSummary = summary;
+      }
+      await translate.compact('Cedar', { eventId, summary });
+      translate.close();
+      translate = followOpen();
+      await translate.compact('Cedar', { eventId, summary });
+    }
+    await turn('Cedar', i);
+  }
+  assert.deepEqual([requests, native, generated], [2000, 5, 4]);
+  console.log(JSON.stringify({ followTurns: 1000, requests, native, generated, reopens: 9 }));
+} finally {
+  translate.close();
+  await rm(followDir, { recursive: true, force: true });
+}

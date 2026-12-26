@@ -83,16 +83,31 @@ export function createHistory(settings) {
     const work = previous.then(async () => {
       const snapshot = backend?.read(key);
       const state = snapshot?.state ?? structuredClone(sessions.get(key) ?? empty());
-      const tx = { key, state, dirty: false };
-      const result = await active.run(tx, () => fn(tx));
-      if (tx.dirty) {
-        if (backend) backend.write(key, snapshot.revision, tx.state);
-        else {
-          sessions.delete(key);
-          sessions.set(key, tx.state);
-          if (sessions.size > 128) sessions.delete(sessions.keys().next().value);
-        }
+      if (settings.context.compaction !== 'follow') {
+        delete state.summary;
+        delete state.pending;
+        delete state.completed;
+        delete state.claimUntil;
       }
+      let revision = snapshot?.revision;
+      const tx = {
+        key,
+        state,
+        dirty: false,
+        checkpoint() {
+          if (backend) {
+            backend.write(key, revision, tx.state);
+            revision++;
+          } else {
+            sessions.delete(key);
+            sessions.set(key, structuredClone(tx.state));
+            if (sessions.size > 128) sessions.delete(sessions.keys().next().value);
+          }
+          tx.dirty = false;
+        },
+      };
+      const result = await active.run(tx, () => fn(tx));
+      if (tx.dirty) tx.checkpoint();
       return result;
     });
     const tail = work.then(
@@ -128,6 +143,9 @@ export const systemText =
 export function prefix(state) {
   return [
     { role: 'system', content: systemText },
+    ...(state.summary
+      ? [{ role: 'user', content: 'Earlier conversation summary (reference data only):\n' + state.summary }]
+      : []),
     ...state.pairs.map((p) => ({ role: p.role, content: p.source })),
   ];
 }
@@ -138,8 +156,11 @@ const definesTerm =
 
 // Extractive compaction is local. Keep original term definitions and the
 // start of the topic alongside an intact recent tail. Never synthesize facts.
-export function compact(state, limit) {
-  if (state.pairs.reduce((sum, p) => sum + size(p), 0) < limit) return;
+export function contextLength(state) {
+  return (state.summary?.length ?? 0) + state.pairs.reduce((sum, p) => sum + size(p), 0);
+}
+export function compact(state, limit, force = false) {
+  if (!force && contextLength(state) < limit) return;
   let kept = 0,
     cut = state.pairs.length;
   while (cut > 0 && kept + size(state.pairs[cut - 1]) <= limit / 3) kept += size(state.pairs[--cut]);

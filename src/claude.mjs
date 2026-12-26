@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import { randomUUID } from 'node:crypto';
+import { LocalReply } from './framing.mjs';
 
 const DEFAULT_FAILURE_TEXT = '[Translation failed]';
 const MAX_TURN_SESSIONS = 16;
@@ -146,6 +148,8 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
   // Current process session announced by `system/init`. Used as fallback for
   // messages missing `session_id` until a conflicting top-level session appears.
   let initSessionId = undefined;
+  const hookId = translate.compact ? 'translation-compact-' + randomUUID() : null;
+  let registered = false;
   let firstInput = true;
   let unbound = null;
 
@@ -499,6 +503,19 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
   }
 
   async function input(msg) {
+    // Register an SDK observer for this process only. Keep all other hooks
+    // intact. No files in Claude's configuration are changed.
+    if (hookId && msg?.type === 'control_request' && msg.request?.subtype === 'initialize') {
+      const hooks = msg.request.hooks ?? {};
+      const existing = hooks.PostCompact ?? [];
+      if (isPlainObject(hooks) && Array.isArray(existing)) {
+        if (!existing.some((h) => h?.hookCallbackIds?.includes(hookId))) {
+          msg.request.hooks = { ...hooks, PostCompact: [...existing, { hookCallbackIds: [hookId] }] };
+        }
+        registered = true;
+      }
+      return msg;
+    }
     try {
       return await translateInput(msg);
     } catch (error) {
@@ -511,8 +528,40 @@ export function createClaude({ translate, failureText = DEFAULT_FAILURE_TEXT } =
       return msg;
     }
 
+    const req = msg.request;
+    if (
+      registered &&
+      msg.type === 'control_request' &&
+      req?.subtype === 'hook_callback' &&
+      req.callback_id === hookId &&
+      typeof msg.request_id === 'string'
+    ) {
+      const info = req.input;
+      const id = readSessionId(info);
+      if (
+        id &&
+        info.hook_event_name === 'PostCompact' &&
+        !info.agent_id &&
+        !hasParentToolUse(msg) &&
+        (!initSessionId || id === initSessionId)
+      ) {
+        await translate.compact(id, { eventId: msg.request_id, summary: info.compact_summary });
+      }
+      return new LocalReply({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: msg.request_id, response: {} },
+      });
+    }
     switch (msg.type) {
       case 'system':
+        if (msg.subtype === 'compact_boundary' && !hasParentToolUse(msg)) {
+          const id = readSessionId(msg) ?? initSessionId;
+          if (id)
+            await translate.compact?.(id, {
+              eventId: msg.uuid,
+              summary: msg.compact_metadata?.compact_summary,
+            });
+        }
         if (msg.subtype === 'init' && !hasParentToolUse(msg)) {
           firstInput = false;
           initSessionId = readSessionId(msg);

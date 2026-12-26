@@ -2,7 +2,7 @@
 // No real credentials. Never use the caller's Codex home or any existing thread.
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { loopback, completion } from './loopback.mjs';
+import { loopback, completion, assistantEventStream } from './loopback.mjs';
 
 const command = process.env.CODEX_BIN || execFileSync('which', ['codex'], { encoding: 'utf8' }).trim();
 const turns = [
@@ -39,30 +39,7 @@ function handle(url, body, res, headers) {
   const i = model.length;
   model.push({ input: body.input, hasKey: JSON.stringify(headers).includes('synthetic-key') });
   const text = turns[i]?.[2] ?? 'Unexpected inference';
-  const obj = {
-    id: 'msg_test_' + i,
-    role: 'assistant',
-    type: 'message',
-    content: [{ type: 'output_text', text }],
-  };
-  const id = 'resp_test_' + i;
-  res.writeHead(200, { 'content-type': 'text/event-stream' });
-  const emit = (type, data) =>
-    res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
-  emit('response.created', { response: { id, status: 'in_progress' } });
-  emit('response.output_item.added', { output_index: 0, item: { ...obj, content: [] } });
-  for (const delta of [text.slice(0, 3), text.slice(3)])
-    emit('response.output_text.delta', { output_index: 0, item_id: obj.id, content_index: 0, delta });
-  emit('response.output_item.done', { output_index: 0, item: obj });
-  emit('response.completed', {
-    response: {
-      id,
-      status: 'completed',
-      output: [obj],
-      usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
-    },
-  });
-  res.end();
+  assistantEventStream(res, i, text);
 }
 
 const api = await loopback({ command, handle, context: true });

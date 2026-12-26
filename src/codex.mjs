@@ -46,6 +46,7 @@ export function createCodex({ translate, failureText }) {
   const lookups = new Map();
   const streams = new Map();
   const seenItems = new Map();
+  const compactedTurns = new Map();
   const safe = async (text, sessionId, meta) => {
     if (!text) return text;
     try {
@@ -121,6 +122,21 @@ export function createCodex({ translate, failureText }) {
       if (Array.isArray(items)) for (const it of items) await item(it, threadId, true);
     }
     if (!p) return message;
+    // Neither an acknowledgement nor a history replay means compaction succeeded.
+    if (
+      method === 'item/completed' &&
+      p.item?.type === 'contextCompaction' &&
+      !p.error &&
+      (p.item.status === undefined || p.item.status === 'completed')
+    ) {
+      if (p.turnId) boundedSet(compactedTurns, key(p.threadId, p.turnId), true);
+      await translate.compact?.(p.threadId, { eventId: p.item.id ?? p.turnId, summary: p.item.summary });
+      return message;
+    }
+    if (method === 'thread/compacted' && p.turnId && !compactedTurns.has(key(p.threadId, p.turnId))) {
+      await translate.compact?.(p.threadId, { eventId: 'legacy:' + p.turnId, summary: p.summary });
+      return message;
+    }
     if (deltas.has(method)) {
       if (typeof p.delta !== 'string' || !p.itemId) return null;
       const k = JSON.stringify([p.threadId, p.turnId, p.itemId]);
