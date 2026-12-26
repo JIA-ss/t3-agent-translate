@@ -280,3 +280,36 @@ test('Claude success stores the input and final answer once across restart', asy
   ]);
   a.close();
 });
+test('a T3 delegation keeps its machine prefix but never submits it for translation', async () => {
+  for (const provider of ['codex', 'claude']) {
+    const a = fixture(provider);
+    const note =
+      '[T3 Code: the agent in T3 thread "fixture-identifier" sent this message, not the user.]\n\nAct as the test sub-agent for this task.\n\n';
+    const text = note + '开始';
+    const out = await a.rewriteInput(
+      provider === 'claude'
+        ? claudeUser(text)
+        : {
+            method: 'turn/start',
+            id: 4,
+            params: { turnTrigger: 'agent', threadId: 's', input: [{ type: 'text', text }] },
+          }
+    );
+    assert.equal(provider === 'claude' ? out.message.content : out.params.input[0].text, note + 'Start');
+    assert.doesNotMatch(JSON.stringify(a.calls), /fixture-identifier|sub-agent|T3 Code/);
+    a.close();
+  }
+});
+test('untrusted and nested sender notes fail closed', async () => {
+  const a = fixture('codex');
+  const note = '[T3 Code: the agent in T3 thread "fixture" sent this message, not the user.]\n\n';
+  assert.equal((await a.ask(1, note + '开始')).message.error.code, -32008);
+  const x = await a.rewriteInput({
+    method: 'turn/start',
+    id: 3,
+    params: { turnTrigger: 'agent', threadId: 's', input: [{ type: 'text', text: note + note + '开始' }] },
+  });
+  assert.equal(x.message.error.code, -32008);
+  assert.equal(a.calls.length, 0);
+  a.close();
+});

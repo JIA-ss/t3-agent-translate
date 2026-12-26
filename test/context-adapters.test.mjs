@@ -52,9 +52,13 @@ function bridge(name) {
     calls.push(messages);
     const q = messages.at(-1).content.split('\n').at(-1);
     if (q === '故障') throw Error('unavailable');
-    const content = { 检查: 'Inspect', Ready: '就绪', 再试: 'Retry', 继续: 'Continue', 临时片段: 'Temporary fragment' }[
-      q
-    ];
+    const content = {
+      检查: 'Inspect',
+      Ready: '就绪',
+      再试: 'Retry',
+      继续: 'Continue',
+      临时片段: 'Temporary fragment',
+    }[q];
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
   return { ...adapter, calls };

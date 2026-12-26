@@ -1,3 +1,4 @@
+import { delegatedPrefix } from './delegated.mjs';
 import { createSuggestions, isSuggestion } from './suggestions.mjs';
 // Only known App Server chat fields are eligible for translation.
 const turns = new Set(['turn/start', 'turn/steer']);
@@ -63,12 +64,24 @@ export function createCodex({ translate, failureText }) {
     const { method, params: p, id } = message;
     if (turns.has(method)) {
       if (!Array.isArray(p?.input) || p.input.length > 128) throw new Error('Unsupported input');
-      const mask = p.input.map(validate);
+      const prefixes = p.input.map((part) =>
+        p.turnTrigger === 'agent' && part?.type === 'text' && typeof part.text === 'string'
+          ? delegatedPrefix(part.text)
+          : ''
+      );
+      const mask = p.input.map((part, i) =>
+        validate(prefixes[i] ? { ...part, text: part.text.slice(prefixes[i].length) } : part)
+      );
       const sessionId = !p.turnTrigger || p.turnTrigger === 'user' ? p.threadId : undefined;
       const parts = [];
       for (let i = 0; i < p.input.length; i++) {
         const part = p.input[i];
-        parts.push(mask[i] ? await translate(part.text, 'in', { sessionId }) : part.text);
+        const prefix = prefixes[i];
+        parts.push(
+          mask[i]
+            ? prefix + (await translate(part.text.slice(prefix.length), 'in', { sessionId }))
+            : part.text
+        );
       }
       p.input.forEach((part, i) => {
         if (!mask[i]) return;

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import { delegatedPrefix } from './delegated.mjs';
 import { randomUUID } from 'node:crypto';
 import { Batch, LocalReply } from './framing.mjs';
 
@@ -214,6 +215,12 @@ export function createClaude({
   }
 
   async function translateStrict(text, direction, sessionId) {
+    const prefix = delegatedPrefix(text);
+    if (prefix) return prefix + (await translate(text.slice(prefix.length), direction, {}));
+    if (/^\s*\[T3 Code:/i.test(text)) {
+      if (/\p{Script=Han}/u.test(text)) throw Error('Unsupported machine frame');
+      return text;
+    }
     const result =
       unbound && sessionId === undefined
         ? await unbound.translate(text)
