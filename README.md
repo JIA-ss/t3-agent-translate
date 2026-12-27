@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.6">v0.4.6</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.7">v0.4.7</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## One conversation, two languages
@@ -220,6 +220,7 @@ All three adapters use the same context engine. Put the following field inside `
 
 - Translation is opt-in. There is no default cloud key and no fallback service. Inbound translation errors and malformed placeholders block the translated turn. Codex and ACP return a local RPC error. Claude reports a local error for a blocked prompt. A rejected steer shows a notice and does not end an active task. Retry only after checking the session.
 - What T3 attaches to a message reaches the agent exactly as T3 wrote it: saved file paths, captured windows, connected-app data, sender notes and selected context. Only the comments you typed there are translated. Markdown and T3 markers keep their exact form, including link targets, footnotes, alerts, task boxes, math, issue references and follow-up buttons.
+- Displayed bold, italic and strikethrough text is adapted to T3's desktop and mobile renderers, because Chinese has no spaces around it: `**注意：**正文` becomes `**注意**：正文`, or gets a space outside the marker. When two approximate numbers would strike out the text between them, `~5` becomes `～5`. Text sent to the agent, your own messages and the translation context are not changed by this.
 - In Claude Code sessions, T3 delegated-task reports are recognised for every final status, including several reports in one message. Task metadata stays local. If a report cannot be translated, Claude receives T3's own `task_status` pointer to the result instead of losing the notification. Reading that result uses a tool, so its text is outside the translation contract and may be Chinese. A Chinese task title is left out.
 - If public reply translation fails, the original text remains visible. Only the lines that still fail after the retries are shown in their original language. Only fully validated translations enter history. A matching Claude result repeats the displayed answer without a second round of calls. Codex buffers deltas to paragraph or item completion. ACP groups adjacent text fragments. Claude waits for complete assistant text. Additional latency, different token counts and provider-visible differences are possible. Frame handling is ordered, so slow translations can also delay other messages on a shared CLI.
 - Conversation context is opt-in. Only an explicit state directory enables disk persistence. T3, the agent and the translation provider have their own retention policies. Historical text may be translated again during replay. Only ordinary chat messages are covered, and model history managed by the CLI remains separate from the displayed translation. Cross-provider handoffs may include displayed text.

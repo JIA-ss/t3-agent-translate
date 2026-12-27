@@ -1,5 +1,6 @@
 // Adapted from Nigmat-future/codex-zh-bridge (MIT). See THIRD_PARTY_NOTICES.md.
 import { randomBytes } from 'node:crypto';
+import { repairEmphasis } from './emphasis.mjs';
 
 // Temporarily cover credential-shaped values with equal-length opaque spans.
 // This keeps offsets intact even inside a path, URL, code span or code fence.
@@ -194,7 +195,9 @@ export function protect(text) {
 
   // On replay the current call has fresh random keys. Bind by the saved source
   // order, never by the order in which the translation uses them.
-  function restore(value, { reference = masked } = {}) {
+  // `display` also adapts emphasis to T3's renderers. Text for an agent stays
+  // as the translator wrote it.
+  function restore(value, { reference = masked, display = false } = {}) {
     const keys = keysOf(reference);
     if (keys.length !== originals.length) throw new Error('placeholder mismatch');
     const bound = new Map(keys.map((key, i) => {
@@ -202,7 +205,15 @@ export function protect(text) {
       return [key, value !== reference && expanded ? expanded : literal];
     }));
     checkKeys(reference, value);
-    return value.replace(marker, (key) => bound.get(key));
+    return unmask(display ? readableEmphasis(value, reference, bound) : value, bound);
+  }
+  const unmask = (value, bound) => value.replace(marker, (key) => bound.get(key) ?? key);
+  const readableEmphasis = (value, reference, bound) =>
+    repairEmphasis(value, value === reference ? null : reference, (key) => bound.get(key) ?? key);
+  // An incomplete translation can lack keys, so it is shown without the checks.
+  function showPartial(value) {
+    const bound = new Map(originals.map(({ key, literal }) => [key, literal]));
+    return unmask(readableEmphasis(value, masked, bound), bound);
   }
 
   // Each literal must appear exactly once in the unit that owns it. Its key
@@ -240,7 +251,7 @@ export function protect(text) {
     }
   }
 
-  return { masked, prose: withoutKeys(masked), restore, originals, checkKeys, checkPlacement, tidy };
+  return { masked, prose: withoutKeys(masked), restore, showPartial, originals, checkKeys, checkPlacement, tidy };
 }
 
 // Only the UI adapter may display a partial result. This is never a

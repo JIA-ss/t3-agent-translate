@@ -300,7 +300,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       return head + cited.render(values) + (await run(cited.tail, dir, tx, meta));
     }
     const guard = protect(text);
-    const { masked, prose, restore, originals } = guard;
+    const { masked, prose, restore, showPartial, originals } = guard;
     if (!/\p{L}/u.test(prose)) return text;
     const lang = inbound ? languages[modelLanguage] : 'Simplified Chinese';
     const format = (value) =>
@@ -321,7 +321,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         const reference = reverse ? match.target : match.source;
         const template = reverse ? match.source : match.target;
         try {
-          return format(restore(template, { reference }));
+          return format(restore(template, { reference, display: !inbound && !reverse }));
         } catch {
           // A translated echo can tokenize differently on the way back.
           // Treat it as a miss rather than guessing a new binding.
@@ -331,7 +331,9 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const live = tx && !meta.replay;
     const units = splitUnits(masked.trim());
     const bypass = !units.some((unit) => needsTranslation(unit.core, inbound, inbound && modelLanguage === 'ja' && han.test(prose)));
-    if (bypass && !live) return text;
+    // A reply can already be Chinese. What the user typed stays as it is.
+    const untranslated = () => (inbound || meta.user ? text : format(restore(masked.trim(), { reference: masked.trim(), display: true })));
+    if (bypass && !live) return untranslated();
     if (live && !tx.draft?.length) {
       if (follow) await follow.before(tx);
       else compact(tx.state, settings.context.maxChars);
@@ -343,7 +345,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     if (bypass) {
       transcript.push({ source, role, target: source, hash: keyedHash, event, reverse: null });
       if (!tx.draft) tx.dirty = true;
-      return text;
+      return untranslated();
     }
     let context;
     if (live) {
@@ -364,12 +366,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     if (missing) {
       if (outage && (inbound || missing === attempted)) throw outage;
       if (inbound || (missing === attempted && !partial.size)) throw new Error(reason ?? 'incomplete translation');
-      const bound = new Map(originals.map(({ key, literal }) => [key, literal]));
       const visible = join(done.map((value, i) => value ?? partial.get(units[i].core) ?? units[i].core));
-      throw new PartialDisplayError(
-        format(visible.replace(/⟦[^⟦⟧\n]*⟧/g, (key) => bound.get(key) ?? key)),
-        outage?.reason
-      );
+      throw new PartialDisplayError(format(showPartial(visible)), outage?.reason);
     }
     const result = join(done);
     const translated = restore(result);
@@ -388,7 +386,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       else rememberReplay(tx.state, [record]);
       if (!live || !tx.draft) tx.dirty = true;
     }
-    return format(translated);
+    return inbound ? format(translated) : format(restore(result, { display: true }));
   }
   // Short separate texts, such as the options of a question, share a request.
   // Each result stays bound to its own field.
@@ -428,7 +426,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         if (tx && !meta.replay && (dir === 'out' || !tx.draft)) tx.draft = draftFor(meta.sessionId);
         return run(text, dir, tx, meta);
       });
-    const id = dir + '\0' + text;
+    const id = dir + (meta.user ? ' typed' : '') + '\0' + text;
     if (cache.has(id)) return cache.get(id);
     if (pending.has(id)) return pending.get(id);
     const promise = run(text, dir, null, meta);

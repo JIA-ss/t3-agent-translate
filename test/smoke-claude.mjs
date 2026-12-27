@@ -15,8 +15,10 @@ const chat = [
   [
     '不要修改任何文件，换个颜色。',
     'Do not modify any files. Choose another color.',
-    'The kite is green.',
-    '风筝是绿色的。',
+    '**Note:** the kite is green.',
+    '**注意**：风筝是绿色的。',
+    // The service leaves no space after the bold text, as Chinese does.
+    '**注意：**风筝是绿色的。',
   ],
   [status, '[Child reply translation unavailable.]', 'The report is saved.', '报告已保存。'],
   [
@@ -29,9 +31,9 @@ const chat = [
   ['再说一次', 'Repeat it.', 'The service recovered.', '服务已恢复。'],
 ];
 const dict = new Map(
-  chat.flatMap(([zh, en, reply, display]) => [
+  chat.flatMap(([zh, en, reply, display, answer = display]) => [
     [zh, en],
-    [reply, display],
+    [reply, answer],
   ])
 );
 const requests = [],
@@ -196,7 +198,7 @@ try {
   assert.doesNotMatch(JSON.stringify([requests, drafts, model]), /它的尾巴/);
   assert.ok(model.every((x) => x.stream));
   console.log(
-    'Claude Code loopback verified six turns, image isolation, original fallback, recovery, a delegated failure status, reordered literals, final/stream text, history, suggestions and a single-pass instruction.'
+    'Claude Code loopback verified six turns, image isolation, original fallback, recovery, a delegated failure status, reordered literals, readable emphasis, final/stream text, history, suggestions and a single-pass instruction.'
   );
 } catch (error) {
   console.error('Only local diagnostics:', {
