@@ -71,6 +71,17 @@ function pairs(runs, rule) {
   return found;
 }
 
+// Edits do not overlap. Those at one position keep their order.
+function apply(text, edits) {
+  const parts = [];
+  let at = 0;
+  for (const [from, to, value] of edits.sort((a, b) => a[0] - b[0])) {
+    parts.push(text.slice(at, from), value);
+    at = to;
+  }
+  return parts.join('') + text.slice(at);
+}
+
 const kinds = (found) => found.map(([{ type, size }]) => type + size).sort().join();
 
 // Two numbers with "about" in one line, （~5 GB）和（~3 GB）, would strike out the
@@ -79,9 +90,8 @@ function repairAbout(block, source, literal) {
   const struck = (text) => pairs(runsOf(text, literal, 1).filter((run) => run.type === '~'), extended);
   if (!/~[^~]*~\d/.test(block) || !struck(block).some(([, close]) => /\d/.test(close.next))) return block;
   if (source !== null && struck(source).length) return block;
-  return runsOf(block, literal, 1)
-    .filter((run) => run.type === '~' && /\d/.test(run.next))
-    .reduceRight((text, { start, end }) => text.slice(0, start) + '～' + text.slice(end), block);
+  const about = runsOf(block, literal, 1).filter((run) => run.type === '~' && /\d/.test(run.next));
+  return apply(block, about.map(({ start, end }) => [start, end, '～']));
 }
 
 function repairBlock(block, source, literal) {
@@ -119,11 +129,7 @@ function repairBlock(block, source, literal) {
       }
     }
   }
-  // Edits at one position keep their order: what leaves a span comes first.
-  return edits
-    .map((edit, i) => [...edit, i])
-    .sort((a, b) => b[0] - a[0] || b[3] - a[3])
-    .reduce((text, [from, to, value]) => text.slice(0, from) + value + text.slice(to), block);
+  return apply(block, edits);
 }
 
 // `source` is the text that was translated, or null if this is the original.
