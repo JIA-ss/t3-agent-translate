@@ -67,14 +67,29 @@ test('addresses, paths and formulas are separated from Chinese text', () =>
     ['Run `npm test` right now', '立即执行@K即可', '立即执行`npm test`即可'],
     ['This is _very_ important here', '这_非常_重要', '这 _非常_ 重要'],
   ]));
-test('two amounts in a paragraph are not a formula, one stays as it is', () =>
+test('amounts stay as they are unless T3 would read them as a formula', () =>
   shows([
-    ['It went from $5 to $3 per seat', '每席位从$5降到$3', '每席位从\\$5降到\\$3'],
-    ['It costs **$5** and then **$3** later', '价格 **$5**，之后 **$3**', '价格 **\\$5**，之后 **\\$3**'],
+    ['It went from $5 to $3 per seat', '每席位从$5降到$3', '每席位从$5降到$3'],
+    ['It costs **$5** and then **$3** later', '价格 **$5**，之后 **$3**', '价格 **$5**，之后 **$3**'],
     ['It costs $5 per seat', '每席位$5', '每席位$5'],
-    ['It costs $5 here\n\nand it costs $3 there', '这里$5\n\n那里$3', '这里$5\n\n那里$3'],
+    ['It costs $5 at a rate of 6.7 per $ now', '费用为$5，按 6.7/$计算', '费用为\\$5，按 6.7/$计算'],
+    ['It costs $5 here\nat a rate of 6.7 per $ now', '这里$5\n按 6.7/$计算', '这里$5\n按 6.7/$计算'],
+    ['Set $HOME and $PATH right now', '请设置@K和@K变量', '请设置$HOME和 $PATH变量'],
   ]));
-test('formulas with Chinese inside are kept, amounts next to them are escaped', async () => {
+test('text that T3 shows correctly is not changed', async () => {
+  for (const text of [
+    '黑名单/Turnstile/限流，以及限流/SLA/回退',
+    '接口/api/v1/users返回 200，见（甲）/IP/环境',
+    '价格为 $5、$3 和 **$20**，约 ¥6.7',
+    '一般 **40~45°C**，木地板 **40~43°C**',
+    '| 约 ~25 行 | **高** | 约 ~1 KB |',
+    '**注意：** 正文，点击 **“重试”** 按钮，**重点**内容',
+    '速度 $速度=距离/时间$ 已知',
+  ])
+    assert.equal(await fixture('').translate(text, 'out'), text);
+  assert.equal(await fixture('').translate('约（~5 GB）和（~3 GB）', 'out'), '约（～5 GB）和（～3 GB）');
+});
+test('formulas with Chinese inside are kept, also next to amounts', async () => {
   for (const text of [
     '热量 $Q_{\\text{收}} < Q_{\\text{支}}$ 时，$T_{\\text{地}}$ 下降',
     '$$\\text{售价} = \\frac{10000}{1 - 6\\%}$$',
@@ -83,14 +98,16 @@ test('formulas with Chinese inside are kept, amounts next to them are escaped', 
     assert.equal(await fixture('').translate(text, 'out'), text);
   assert.equal(
     await fixture('').translate('从$5降到$3，其中 $T_{\\text{地}}$ 不变', 'out'),
-    '从\\$5降到\\$3，其中 $T_{\\text{地}}$ 不变'
+    '从$5降到$3，其中 $T_{\\text{地}}$ 不变'
   );
 });
 test('labels that T3 shows without Markdown get no backslash', async () => {
   const { translate } = fixture('从$5降到$3');
   const [label] = await translate.fields([{ text: 'Go from $5 to $3 now' }], 'out');
-  assert.equal(label, '从$5降到 $3');
-  assert.equal(await translate('Go from $5 to $3 now', 'out'), '从\\$5降到\\$3');
+  assert.equal(label, '从$5降到$3');
+  const rate = fixture('$5，按 6.7/$计算').translate;
+  const [shown] = await rate.fields([{ text: 'It is $5 at 6.7 per $ now' }], 'out');
+  assert.equal(shown, '$5，按 6.7/$计算');
 });
 test('long texts are repaired in linear time', () => {
   for (const pattern of ['从$5降到', '见⟦a_1⟧了', '⟦a_1⟧**', '＊＊甲', '1。甲\n', '【甲】（', '[甲（']) {

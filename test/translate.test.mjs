@@ -598,7 +598,7 @@ test('inline math, indented code and code elements leave prices and list prose r
   const code = '<pre class="source">Keep\nthis</pre> <code>Other</code>';
   const sample = '    echo Keep\n    echo Other';
   await rendering()(`Use ${math}. Pay $5 and $10.\n\n${sample}\n\n${code}\n\n- List\n\n    Continue here`,
-    `译 ${math.replace('and', '译')}. 译 \\$5 译 \\$10.\n\n${sample}\n\n${code}\n\n- 译\n\n    译 译`, /echo|Keep|Other|mc/);
+    `译 ${math.replace('and', '译')}. 译 $5 译 $10.\n\n${sample}\n\n${code}\n\n- 译\n\n    译 译`, /echo|Keep|Other|mc/);
 });
 
 test('issue and pull references keep their spelling while hashtags remain readable', async () => {

@@ -69,7 +69,12 @@ const kinds = (found) => found.map(([{ type, size }]) => type + size).sort().joi
 // Two numbers with "about" in one line, （~5 GB）和（~3 GB）, would strike out the
 // text between them. The Chinese ～ reads the same and is no marker.
 function repairAbout(block, source, literal) {
-  const struck = (text) => pairs(runsOf(text, literal, 1).filter((run) => run.type === '~'), extended);
+  // A pair does not reach out of a bold span or a table cell.
+  const table = /^\s*\|/.test(block);
+  const struck = (text) =>
+    pairs(runsOf(text, literal, 1), extended).filter(
+      ([open, close]) => open.type === '~' && !(table && text.slice(open.end, close.start).includes('|'))
+    );
   if (!/~[^~]*~\d/.test(block) || !struck(block).some(([, close]) => /\d/.test(close.next))) return block;
   if (source !== null && struck(source).length) return block;
   const about = runsOf(block, literal, 1).filter((run) => run.type === '~' && /\d/.test(run.next));
