@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T3 Agent Translate · Chinese chat for coding agents</title>
+    <meta
+      name="description"
+      content="Write in Chinese, work with Codex, Claude Code or Antigravity in your chosen language, and read replies in Chinese in T3 Code."
+    />
+    <meta name="theme-color" content="#faf9f4" />
+    <meta property="og:title" content="T3 Agent Translate · Chinese chat for coding agents" />
+    <meta
+      property="og:description"
+      content="Write in Chinese, work with Codex, Claude Code or Antigravity in your chosen language, and read replies in Chinese in T3 Code."
+    />
+    <meta property="og:image" content="https://jia-ss.github.io/t3-agent-translate/assets/terminals.webp" />
+    <meta property="og:url" content="https://jia-ss.github.io/t3-agent-translate/en.html" />
+    <link rel="alternate" hreflang="zh-CN" href="https://jia-ss.github.io/t3-agent-translate/" />
+    <link rel="alternate" hreflang="en" href="https://jia-ss.github.io/t3-agent-translate/en.html" />
+    <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+    <script src="assets/site.js" defer></script>
+  </head>
+  <body>
+    <header class="wrap">
+      <a class="brand" href="./en.html"
+        ><img src="assets/mark.svg" width="36" height="36" alt="" />T3 Agent Translate</a
+      >
+      <nav aria-label="Main">
+        <a class="wide" href="#demo">Example</a>
+        <a class="wide" href="#install">Install</a>
+        <a class="wide" href="https://github.com/JIA-ss/t3-agent-translate/blob/main/README.md"
+          >Docs<svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M5 19 19 5M6 5h13v13" /></svg
+        ></a>
+        <a class="switch" href="./" hreflang="zh-CN" lang="zh-CN">中文</a>
+        <a class="repo" href="https://github.com/JIA-ss/t3-agent-translate" aria-label="GitHub"
+          ><svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.2.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.2-3.2 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.9 0c2.2-1.5 3.2-1.2 3.2-1.2.7 1.7.3 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.2c0 .4.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"
+            /></svg
+        ></a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero wrap">
+        <div>
+          <a class="release" href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.1"
+            ><b>v0.4.1</b> Better inline code handling
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 12h16m-7-7 7 7-7 7" /></svg
+          ></a>
+          <h1>Chat in Chinese.<br /><em>Work in English.</em></h1>
+          <p>
+            Ask a question and read the reply in Chinese in T3 Code. Your existing CLI works in English or one
+            of seven other languages.
+          </p>
+          <div class="actions">
+            <a class="primary" href="#install"
+              >Get started
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12h16m-7-7 7 7-7 7" /></svg></a
+            ><a class="text-link" href="https://github.com/JIA-ss/t3-agent-translate/releases/latest"
+              ><svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+              </svg>
+              Download</a
+            >
+          </div>
+        </div>
+        <figure>
+          <img
+            src="assets/terminals.webp"
+            width="1774"
+            height="887"
+            fetchpriority="high"
+            alt="Two retro terminals exchanging Chinese and English messages on paper planes"
+          />
+          <figcaption>
+            <span>Codex</span><i></i><span>Claude Code</span><i></i><span>Antigravity</span>
+          </figcaption>
+        </figure>
+      </section>
+      <div class="paper">
+        <section class="wrap demo" id="demo">
+          <div class="section-title">
+            <div>
+              <p class="eyebrow">Two-way translation</p>
+              <h2>One conversation, two languages</h2>
+            </div>
+            <label class="interactive"
+              >Agent language
+              <select id="language" aria-label="Agent language">
+                <option value="en">English</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="de">German</option>
+                <option value="fr">French</option>
+                <option value="es">Spanish</option>
+                <option value="pt">Portuguese</option>
+                <option value="ru">Russian</option>
+              </select>
+            </label>
+          </div>
+          <div class="dialogue">
+            <div class="window">
+              <h3><span class="lamp"></span>Your T3 chat<span class="lang">ZH</span></h3>
+              <div class="message">
+                <b>You</b>
+                <p lang="zh-CN">只检查 <code>main.ts</code>，不要修改文件。</p>
+              </div>
+              <div class="message">
+                <b>Reply</b>
+                <p lang="zh-CN">我在 <code>main.ts</code> 里发现了一个未使用的变量。文件未改动。</p>
+              </div>
+            </div>
+            <div class="window agent">
+              <h3><span class="lamp"></span>Agent conversation<span class="lang" id="tag">EN</span></h3>
+              <div aria-live="polite" aria-atomic="true">
+                <div class="message">
+                  <b>In</b>
+                  <p lang="en" id="request">Only inspect <code>main.ts</code>. Do not modify any files.</p>
+                </div>
+                <div class="message">
+                  <b>Out</b>
+                  <p lang="en" id="reply">
+                    I found an unused variable in <code>main.ts</code>. No files were changed.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="caption">
+            The filename and the read-only instruction stay intact. These examples are preset and make no API
+            calls.
+          </p>
+        </section>
+      </div>
+      <section class="wrap install" id="install">
+        <div>
+          <p class="eyebrow">On your T3 host</p>
+          <h2>Connect your CLI</h2>
+          <p>
+            You’ll need Node.js 24+, a signed-in agent CLI, and a local or hosted translation backend. No npm
+            dependencies.
+          </p>
+          <a
+            href="https://github.com/JIA-ss/t3-agent-translate/blob/main/README.md#setup-on-the-host"
+            class="guide"
+            >Read the setup guide
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 19 19 5M6 5h13v13" /></svg
+          ></a>
+        </div>
+        <div class="steps">
+          <ol>
+            <li>
+              <a href="https://github.com/JIA-ss/t3-agent-translate/releases/latest">Download and extract</a>,
+              then open a terminal in that directory.
+            </li>
+            <li>
+              Follow the
+              <a href="https://github.com/JIA-ss/t3-agent-translate/blob/main/README.md#setup-on-the-host"
+                >setup guide</a
+              >
+              to configure your translator. Pick your CLI and run the offline check.
+              <div class="choices interactive" role="group" aria-label="CLI">
+                <button data-cli="codex" aria-pressed="true">Codex</button>
+                <button data-cli="claude" aria-pressed="false">Claude Code</button>
+                <button data-cli="antigravity" aria-pressed="false">Antigravity</button>
+              </div>
+              <div class="terminal">
+                <code id="command" aria-live="polite">node bin/doctor.mjs doctor codex</code
+                ><button id="copy" class="interactive" aria-label="Copy command">
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M8 8h12v13H8zM4 16V3h12" />
+                  </svg>
+                </button>
+              </div>
+              <span class="feedback" role="status"></span>
+            </li>
+            <li>
+              In T3 Settings → Providers, set Command to the wrapper path printed by the check. Start with a
+              test session.
+            </li>
+          </ol>
+        </div>
+      </section>
+      <section class="wrap details">
+        <h2>Before you connect</h2>
+        <div>
+          <details open>
+            <summary>What reaches the translator?</summary>
+            <p>
+              The translator receives chat text. Optional context can include prior messages and summaries.
+              The wrapper masks recognized code and paths. For sensitive conversations, choose a local backend
+              and keep secrets out of chat.
+            </p>
+          </details>
+          <details>
+            <summary>What happens to tools and approvals?</summary>
+            <p>
+              Your CLI still handles sign-in, tools and approvals. Project instructions, tool results and
+              files may reach the agent separately. Keep human approval for consequential actions.
+            </p>
+          </details>
+          <details>
+            <summary>Should I retry a failed translation?</summary>
+            <p>
+              If an input translation or its checks fail, the wrapper blocks the turn. A missing translated
+              reply can follow a successful action. Check task status before retrying.
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <span>Independent experimental project, unaffiliated with T3.</span
+      ><a href="https://github.com/JIA-ss/t3-agent-translate/blob/main/LICENSE">MIT</a
+      ><a href="https://github.com/JIA-ss/t3-agent-translate/issues"
+        >Issues
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 19 19 5M6 5h13v13" /></svg
+      ></a>
+    </footer>
+  </body>
+</html>

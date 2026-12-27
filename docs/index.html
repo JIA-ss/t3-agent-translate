@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T3 Agent Translate · 用中文和编程智能体对话</title>
+    <meta
+      name="description"
+      content="在 T3 Code 里用中文提问、读回复。让 Codex、Claude Code 或 Antigravity 用你选择的语言处理任务。"
+    />
+    <meta name="theme-color" content="#faf9f4" />
+    <meta property="og:title" content="T3 Agent Translate · 用中文和编程智能体对话" />
+    <meta
+      property="og:description"
+      content="在 T3 Code 里用中文提问、读回复。让 Codex、Claude Code 或 Antigravity 用你选择的语言处理任务。"
+    />
+    <meta property="og:image" content="https://jia-ss.github.io/t3-agent-translate/assets/terminals.webp" />
+    <meta property="og:url" content="https://jia-ss.github.io/t3-agent-translate/" />
+    <link rel="alternate" hreflang="zh-CN" href="https://jia-ss.github.io/t3-agent-translate/" />
+    <link rel="alternate" hreflang="en" href="https://jia-ss.github.io/t3-agent-translate/en.html" />
+    <link rel="icon" href="assets/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+    <script src="assets/site.js" defer></script>
+  </head>
+  <body>
+    <header class="wrap">
+      <a class="brand" href="./"
+        ><img src="assets/mark.svg" width="36" height="36" alt="" />T3 Agent Translate</a
+      >
+      <nav aria-label="主导航">
+        <a class="wide" href="#demo">对话示例</a>
+        <a class="wide" href="#install">安装</a>
+        <a class="wide" href="https://github.com/JIA-ss/t3-agent-translate/blob/main/README.zh-CN.md"
+          >文档<svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M5 19 19 5M6 5h13v13" /></svg
+        ></a>
+        <a class="switch" href="en.html" hreflang="en" lang="en">English</a>
+        <a class="repo" href="https://github.com/JIA-ss/t3-agent-translate" aria-label="GitHub"
+          ><svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.2.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.2-3.2 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.9 0c2.2-1.5 3.2-1.2 3.2-1.2.7 1.7.3 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.2c0 .4.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"
+            /></svg
+        ></a>
+      </nav>
+    </header>
+    <main>
+      <section class="hero wrap">
+        <div>
+          <a class="release" href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.1"
+            ><b>v0.4.1</b> 修复中文换序时的译文显示
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 12h16m-7-7 7 7-7 7" /></svg
+          ></a>
+          <h1>你用中文，<br /><em>智能体用英文。</em></h1>
+          <p>在 T3 Code 里用中文提问、读中文回复。沿用已登录的 CLI，让智能体用英文或其他七种语言工作。</p>
+          <div class="actions">
+            <a class="primary" href="#install"
+              >开始使用
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M4 12h16m-7-7 7 7-7 7" /></svg></a
+            ><a class="text-link" href="https://github.com/JIA-ss/t3-agent-translate/releases/latest"
+              ><svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />
+              </svg>
+              下载最新版</a
+            >
+          </div>
+        </div>
+        <figure>
+          <img
+            src="assets/terminals.webp"
+            width="1774"
+            height="887"
+            fetchpriority="high"
+            alt="两台复古终端用纸飞机交换中文和英文消息"
+          />
+          <figcaption>
+            <span>Codex</span><i></i><span>Claude Code</span><i></i><span>Antigravity</span>
+          </figcaption>
+        </figure>
+      </section>
+      <div class="paper">
+        <section class="wrap demo" id="demo">
+          <div class="section-title">
+            <div>
+              <p class="eyebrow">双向翻译</p>
+              <h2>同一轮对话，两种语言</h2>
+            </div>
+            <label class="interactive"
+              >智能体语言
+              <select id="language" aria-label="智能体语言">
+                <option value="en">英文</option>
+                <option value="ja">日文</option>
+                <option value="ko">韩文</option>
+                <option value="de">德文</option>
+                <option value="fr">法文</option>
+                <option value="es">西班牙文</option>
+                <option value="pt">葡萄牙文</option>
+                <option value="ru">俄文</option>
+              </select>
+            </label>
+          </div>
+          <div class="dialogue">
+            <div class="window">
+              <h3><span class="lamp"></span>你在 T3 看到的<span class="lang">ZH</span></h3>
+              <div class="message">
+                <b>你</b>
+                <p lang="zh-CN">只检查 <code>main.ts</code>，不要修改文件。</p>
+              </div>
+              <div class="message">
+                <b>回复</b>
+                <p lang="zh-CN">我在 <code>main.ts</code> 里发现了一个未使用的变量。文件未改动。</p>
+              </div>
+            </div>
+            <div class="window agent">
+              <h3><span class="lamp"></span>智能体的对话<span class="lang" id="tag">EN</span></h3>
+              <div aria-live="polite" aria-atomic="true">
+                <div class="message">
+                  <b>收到</b>
+                  <p lang="en" id="request">Only inspect <code>main.ts</code>. Do not modify any files.</p>
+                </div>
+                <div class="message">
+                  <b>回复</b>
+                  <p lang="en" id="reply">
+                    I found an unused variable in <code>main.ts</code>. No files were changed.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p class="caption">文件名和“不要修改”的限制都保留了。示例为预设文本，切换语言不会发送请求。</p>
+        </section>
+      </div>
+      <section class="wrap install" id="install">
+        <div>
+          <p class="eyebrow">在 T3 主机上安装</p>
+          <h2>接入现有的 CLI</h2>
+          <p>准备 Node.js 24 或更新版本、已登录的 CLI，以及本地或云端翻译服务。无需安装 npm 依赖。</p>
+          <a
+            href="https://github.com/JIA-ss/t3-agent-translate/blob/main/README.zh-CN.md#接入步骤"
+            class="guide"
+            >查看完整配置
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5 19 19 5M6 5h13v13" /></svg
+          ></a>
+        </div>
+        <div class="steps">
+          <ol>
+            <li>
+              <a href="https://github.com/JIA-ss/t3-agent-translate/releases/latest">下载并解压</a
+              >，在解压目录中打开终端。
+            </li>
+            <li>
+              按<a href="https://github.com/JIA-ss/t3-agent-translate/blob/main/README.zh-CN.md#接入步骤"
+                >接入说明</a
+              >填写配置。选择你的 CLI，运行离线检查。
+              <div class="choices interactive" role="group" aria-label="CLI">
+                <button data-cli="codex" aria-pressed="true">Codex</button>
+                <button data-cli="claude" aria-pressed="false">Claude Code</button>
+                <button data-cli="antigravity" aria-pressed="false">Antigravity</button>
+              </div>
+              <div class="terminal">
+                <code id="command" aria-live="polite">node bin/doctor.mjs doctor codex</code
+                ><button id="copy" class="interactive" aria-label="复制命令">
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M8 8h12v13H8zM4 16V3h12" />
+                  </svg>
+                </button>
+              </div>
+              <span class="feedback" role="status"></span>
+            </li>
+            <li>在 T3 的“设置 → 提供方”中，将命令改为检查输出的插件路径。先用测试会话验证。</li>
+          </ol>
+        </div>
+      </section>
+      <section class="wrap details">
+        <h2>使用前须知</h2>
+        <div>
+          <details open>
+            <summary>翻译服务能看到什么？</summary>
+            <p>
+              翻译服务会收到需要翻译的对话正文。打开上下文后，历史原文和可选摘要也可能发出。代码和路径会尽量遮蔽，敏感对话建议选择本地翻译，切勿粘贴密钥。
+            </p>
+          </details>
+          <details>
+            <summary>工具调用和审批会变吗？</summary>
+            <p>
+              原 CLI
+              继续负责登录、工具调用和审批。系统指令、工具结果、文件等可能直接到达编程模型。重要操作请保留人工确认。
+            </p>
+          </details>
+          <details>
+            <summary>翻译失败后要重发任务吗？</summary>
+            <p>
+              输入翻译或校验失败时，插件会拦截发送。回复翻译失败时，任务可能已经执行。先检查任务状态，避免重复操作。
+            </p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <span>独立实验项目，与 T3 官方无隶属关系。</span
+      ><a href="https://github.com/JIA-ss/t3-agent-translate/blob/main/LICENSE">MIT</a
+      ><a href="https://github.com/JIA-ss/t3-agent-translate/issues"
+        >反馈问题
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5 19 19 5M6 5h13v13" /></svg
+      ></a>
+    </footer>
+  </body>
+</html>

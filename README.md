@@ -1,18 +1,37 @@
-# t3-agent-translate
+<h1 align="center">T3 Agent Translate</h1>
 
-[简体中文](README.zh-CN.md) · [Upstream credits](THIRD_PARTY_NOTICES.md) · MIT
+<p align="center"><strong>Chat in Chinese in T3 Code. Your coding agent works in English. Replies come back in Chinese.</strong></p>
 
-A local translation wrapper for [T3 Code](https://t3.codes). Write a request in Chinese, let your installed coding agent work in English, and read the translated response in Chinese. An independent, experimental project. No T3 fork, new model gateway or account sharing is required.
+<p align="center">
+  <a href="https://jia-ss.github.io/t3-agent-translate/en.html">Website</a> ·
+  <a href="https://jia-ss.github.io/t3-agent-translate/en.html#demo">Interactive demo</a> ·
+  <a href="#setup-on-the-host">Quick start</a> ·
+  <a href="https://github.com/JIA-ss/t3-agent-translate/releases/latest">Download</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-```text
-T3 desktop or phone
-       ↕
-T3 host → translation wrapper ↔ your translation backend
-                ↕
-       original agent CLI ↔ its model provider
-```
+<p align="center">
+  <a href="https://jia-ss.github.io/t3-agent-translate/en.html"><img src="docs/assets/terminals.webp" width="780" alt="Two retro terminals exchanging Chinese and English messages"></a>
+</p>
 
-**Scope: chat text and optional compaction summaries.** This is not a data loss prevention boundary. The agent can independently send project instructions, tool results, files, approval responses or other unmodified context to its provider. T3 may also use separate models for titles, voice cleanup and handoffs. A remote translator receives the text it translates in both directions and any enabled context. Use local inference for sensitive conversations. Read [Security and limitations](#security-and-limitations) before using a real account.
+<p align="center">
+  <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.1">v0.4.1</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+</p>
+
+## One conversation, two languages
+
+The wrapper runs on your [T3 Code](https://t3.codes) host. Keep your CLI and sign-in, then choose a local or hosted translator. English is the default agent language. Japanese, Korean, German, French, Spanish, Portuguese and Russian are also available. Display text stays in Simplified Chinese.
+
+| Turn | Your T3 chat | Agent conversation |
+| --- | --- | --- |
+| Request | 只检查 `main.ts`，不要修改文件。 | Only inspect `main.ts`. Do not modify any files. |
+| Reply | 我在 `main.ts` 里发现了一个未使用的变量。文件未改动。 | I found an unused variable in `main.ts`. No files were changed. |
+
+[Switch the language in this preset example](https://jia-ss.github.io/t3-agent-translate/en.html#demo) to compare the filename and the instruction to leave files unchanged.
+
+> [!IMPORTANT]
+> **Your translator receives chat text.** Optional context can include earlier messages and summaries. Project rules, tools, files and approvals can reach the agent independently. Use a local translator for sensitive work and keep secrets out of chat. [Read the limitations](#security-and-limitations).
 
 ## Adapters
 
@@ -24,15 +43,26 @@ T3 host → translation wrapper ↔ your translation backend
 
 The wrappers keep the installed agent responsible for sign-in, provider selection, inference, billing and tool execution. There is no change to the agent's base URL. Agent UI text, reasoning, tool messages, permissions and system instructions are outside the translation contract.
 
+This independent, experimental project is unaffiliated with T3 and the agent providers.
+
 ## Setup on the host
 
-Use Node.js 24+ and a compatible, installed agent. There are no runtime dependencies. Use the Mac or Linux host running your T3 environment. Start with a separate test provider and synthetic messages.
+Use Node.js 24+ and an installed agent CLI on the Mac or Linux host running T3. There are no npm dependencies to install. Start with a separate test provider and synthetic messages.
 
-1. Clone the repository and prepare a private configuration directory.
+### 1. Get the wrapper
+
+[Download and extract the latest release](https://github.com/JIA-ss/t3-agent-translate/releases/latest) and open a terminal in that folder. To install from source instead, run these commands.
 
 ```sh
 git clone https://github.com/JIA-ss/t3-agent-translate.git
 cd t3-agent-translate
+```
+
+### 2. Create a private configuration
+
+The example uses Codex. Run `command -v claude` or `command -v agy` for the other CLIs.
+
+```sh
 command -v codex
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/t3-agent-translate"
 mkdir -p "$config_dir"
@@ -40,7 +70,9 @@ chmod 700 "$config_dir"
 test -e "$config_dir/config.json" || cp config.example.json "$config_dir/config.json"
 ```
 
-2. Edit `config.json`. Use absolute paths to the original binaries. Keep only the providers you use. The sample below uses a running, local OpenAI-compatible chat completions server. Replace the model name with one actually served by your endpoint.
+### 3. Choose a translation backend
+
+Edit `config.json`. Use absolute paths to the original binaries. Keep only the providers you use. The sample below uses a running, local OpenAI-compatible chat completions server. Replace the model name with one actually served by your endpoint.
 
 ```json
 {
@@ -56,7 +88,10 @@ test -e "$config_dir/config.json" || cp config.example.json "$config_dir/config.
 }
 ```
 
-3. For [DeepSeek](https://api-docs.deepseek.com/), replace only the `translator` object with the following values. The wrapper disables thinking on the official DeepSeek host. This choice sends translatable text to DeepSeek and may incur translation charges.
+<details>
+<summary><strong>Use DeepSeek instead</strong></summary>
+
+For [DeepSeek](https://api-docs.deepseek.com/), replace only the `translator` object with the following values. The wrapper disables thinking on the official DeepSeek host. This choice sends translatable text to DeepSeek and may incur translation charges.
 
 ```json
 {
@@ -70,20 +105,37 @@ test -e "$config_dir/config.json" || cp config.example.json "$config_dir/config.
 
 The key file holds just the translator key. Store it outside the repository with permissions `0600` on Unix. Alternatively set `T3_TRANSLATE_API_KEY` in the host process environment without configuring `apiKeyFile`. No agent sign-in token is needed by the translator. The wrapper removes its own two environment variables from the child environment. Do not use a shared or customer key.
 
+</details>
+
+<details>
+<summary><strong>Endpoint requirements and language codes</strong></summary>
+
 The wrapper appends `/chat/completions` to the base URL. HTTPS is required except on loopback. No redirects are followed. Custom endpoints must return a non-streaming chat completion with `finish_reason` set to `stop`. Select `en`, `ja`, `ko`, `de`, `fr`, `es`, `pt` or `ru` as the target for Chinese inputs. Non-Han input is assumed to be in the desired language already. Chinese display is fixed. Detection is heuristic, especially when languages share a writing system.
 
-4. Verify setup offline. Use `T3_TRANSLATE_CONFIG` to select another absolute config path if needed.
+</details>
+
+### 4. Verify offline and connect T3
+
+Choose the command for your agent. Set `T3_TRANSLATE_CONFIG` to use another absolute config path.
 
 ```sh
 node bin/doctor.mjs doctor codex
-# Other options: doctor antigravity, doctor claude
+node bin/doctor.mjs doctor claude
+node bin/doctor.mjs doctor antigravity
 ```
 
-5. In T3 Code on the same host, open **Settings → Providers**, select the CLI-backed instance and set **Command** to the absolute wrapper path printed by the doctor. Ensure `node` is on that process's PATH. Keep the original login and config folder. A running agent session may need to be restarted after its work finishes. To roll back, restore the previous Command and restart the agent session. The wrapper is for the host's stdio protocol, not a general-purpose interactive CLI.
+In T3 Code on the same host, open **Settings → Providers**, select the CLI-backed instance and set **Command** to the absolute wrapper path printed by the doctor. Ensure `node` is on that process's PATH. Keep the original login and config folder. A running agent session may need to be restarted after its work finishes. To roll back, restore the previous Command and restart the agent session. The wrapper is for the host's stdio protocol, not a general-purpose interactive CLI.
 
 A phone connected to the same host and using that provider should see the host's translated replies. Other hosts, other providers and old chat records are unaffected. Native mobile behavior has not been verified.
 
-## Version 0.4 safeguards and diagnostics
+<a id="version-04-safeguards-and-diagnostics"></a>
+
+## Advanced settings
+
+Context is off by default. A blocked input stays on the host side of the agent connection. If only the translated reply is missing, check whether the task already ran before you retry.
+
+<details>
+<summary><strong>Instruction checks, delivery and protocol compatibility</strong></summary>
 
 For translated Codex, Claude Code and Antigravity inputs, local checks catch clear losses of English negation and read-only limits. For potentially sensitive actions a second request asks the configured translation backend to compare the masked source and proposed translation without history. Uncertain, unavailable or negative verification blocks delivery with `-32009`. This costs extra time and tokens. Both passes can make the same mistake. Keep execution approvals in place. Text that already bypasses translation does not go through the verifier.
 
@@ -99,6 +151,11 @@ npm run compat -- antigravity
 npm run usage
 ```
 
+</details>
+
+<details>
+<summary><strong>Chinese suggestions, usage and estimated costs</strong></summary>
+
 Merge these optional fields into `translator`. Use a private directory dedicated to one translation backend and model for meaningful usage estimates.
 
 ```json
@@ -113,11 +170,16 @@ Merge these optional fields into `translator`. Use a private directory dedicated
 
 - With Codex, `direct` handles recognized T3 composer suggestions on the host. The configured translator generates a Chinese draft in place of the main model sample. This requires history and a matching completed turn in the current process. It uses up to six masked dialogue entries totaling at most 4,000 UTF-16 units. It excludes tools, system rules and compaction summaries. Unsent drafts never enter history. Cancellation, timeout, missing context and failures produce no suggestion. The default `translate` keeps T3's sampling and translates the suggested text. Unrelated samples, streaming requests and unrecognized templates pass through.
 - Claude Code uses the same draft generator when the host explicitly supplies an enabled `--prompt-suggestions` flag with history and `direct`. The adapter turns that flag off for this process and sends a Chinese draft after a successful top-level result. It respects a disabled flag. Otherwise it translates the display text of native suggestions if received.
-- `npm run smoke:claude` runs the installed [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) against synthetic loopback endpoints in a temporary home. It checks two turns with stream-json, suggestion transport and a guarded input, without validating a live Claude subscription or T3 account.
+- `npm run smoke:claude` runs the installed [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) against synthetic loopback endpoints in a temporary home. It checks three turns with stream-json, reordered inline code, suggestion transport and a guarded input, without validating a live Claude subscription or T3 account.
 - `usageDir` enables a separate SQLite database with UTC day, provider, request kind, counts, failed service calls, elapsed time and reported usage. No message text, credentials or session identifiers are stored in these counters. Missing usage is reported separately. The cache ratio uses only inputs with paired cache data.
-- Pricing uses per-million-token rates. The example shows [DeepSeek Flash rates in CNY](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/). Update them as pricing changes. The report applies the two price scenarios separately to the same requests. It cannot account for the precise holiday schedule, reconcile invoices or estimate the coding agent's own bill.
+- Pricing uses per-million-token rates. The two scenarios illustrate [DeepSeek Flash pricing in CNY](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/). Update them as pricing changes. The report applies the two price scenarios separately to the same requests. It cannot account for the precise holiday schedule, reconcile invoices or estimate the coding agent's own bill.
 
-## Conversation context (opt-in)
+</details>
+
+<a id="conversation-context-opt-in"></a>
+
+<details>
+<summary><strong>Conversation history, compaction and replay</strong></summary>
 
 All three adapters use the same context engine. Put the following field inside `translator` to enable it. Without a `stateDir` it stays in memory. The default for existing installations is `"context": false` to avoid unexpectedly sharing earlier messages.
 
@@ -147,7 +209,9 @@ All three adapters use the same context engine. Put the following field inside `
 | Claude Code | For follow mode only, the wrapper appends a [PostCompact](https://code.claude.com/docs/en/hooks#postcompact) callback to this SDK process. It consumes `compact_summary` and keeps existing hooks. A bare `compact_boundary` can schedule fallback. No global hooks or login settings are changed. |
 | Antigravity | When [ACP compaction updates](https://agentclientprotocol.com/protocol/v1/prompt-turn#session-compaction) are available, completed updates can include text or summary chunks. Runtime support varies. Without those notifications the safety limit applies. |
 
-**Privacy:** Native summaries can paraphrase files, logs and other context beyond chat. The filter rejects suspicious payloads and hides recognized literal spans. It cannot guarantee sensitive prose is absent. Use local trimming or a local translation backend if such text must stay on the host. Switching to local trimming excludes summaries from new translation requests.
+**Privacy** · Native summaries can paraphrase files, logs and other context beyond chat. The filter rejects suspicious payloads and hides recognized literal spans. It cannot guarantee sensitive prose is absent. Use local trimming or a local translation backend if such text must stay on the host. Switching to local trimming excludes summaries from new translation requests.
+
+</details>
 
 ## Security and limitations
 
@@ -160,6 +224,8 @@ All three adapters use the same context engine. Put the following field inside `
 
 ## Verification
 
+Run these commands from a source checkout. The compact release archive omits test fixtures.
+
 ```sh
 npm test
 npm run stress:context
@@ -167,7 +233,7 @@ npm run smoke:codex
 npm run smoke:compaction
 ```
 
-The first command runs deterministic tests, including synthetic peers for all three protocols. The offline stress test interleaves two sessions and reopens the local store. The two smoke tests require a local `codex` binary. The compaction test exercises manual and automatic compaction with synthetic usage counts. The chat smoke test checks the regular conversation path. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. Separate macOS checks used synthetic chats with the installed Codex and Antigravity CLIs and a live translation backend. A 390×844 paired T3 web client also passed a two-turn reload test with loopback endpoints. A physical phone and Claude account remain untested.
+The first command runs deterministic tests, including synthetic peers for all three protocols. The offline stress test interleaves two sessions and reopens the local store. The two smoke tests require a local `codex` binary. The compaction test exercises manual and automatic compaction with synthetic usage counts. The chat smoke test checks the regular conversation path. It creates a temporary home and a loopback model and translator, verifies two turns, then simulates translation downtime. It does not use a real API key. On macOS we also observed an isolated T3 Nightly 0.1.18-nightly.20261224.6720 starting the Codex wrapper and Codex CLI 0.178.0. Separate macOS checks used synthetic chats with the installed Codex and Antigravity CLIs and a live translation backend. A 390×844 paired T3 web client also passed a two-turn reload test with loopback endpoints. These tests do not establish behavior on a physical phone or verify live Claude account access.
 
 ## Credits
 
