@@ -20,6 +20,44 @@ test('masking is reversible and strictly validates token count, order and identi
   assert.equal(restore(masked), input);
   for (const bad of ['', masked + masked, masked.replace('0⟧', '2⟧')]) assert.throws(() => restore(bad));
 });
+test('only display text can move inline literals, and every original key must occur exactly once', async () => {
+  const input = 'Remove the auto-save rule from `settings.md`.';
+  const swap = (s) => {
+    const [rule, file] = s.match(/⟦[^⟧]+⟧/g);
+    return `从 ${file} 删除 ${rule} 规则。`;
+  };
+  const { masked, restore } = protect(input);
+  assert.throws(() => restore(swap(masked)), /placeholder/);
+  assert.equal(await model(swap)(input, 'out'), '从 `settings.md` 删除 auto-save 规则。');
+  await assert.rejects(
+    model((s) =>
+      s
+        .match(/⟦[^⟧]+⟧/g)
+        .reverse()
+        .join(' then ')
+    )('检查 `one` 和 `two`', 'in'),
+    /placeholder/
+  );
+  for (const bad of [
+    ([a]) => a,
+    ([a]) => a + a,
+    ([a, b]) => b + a + b,
+    ([a, b]) => b + a.replace('_0', '_9'),
+    ([a, b]) => b + a + '⟦',
+    ([a, b]) => b + a + '⟦other_0⟧',
+  ]) {
+    await assert.rejects(model((s) => '检查' + bad(s.match(/⟦[^⟧]+⟧/g)))(input, 'out'), /placeholder/);
+  }
+  for (const source of [
+    'Check `one`\nCheck `two`',
+    'Check `one` and 42',
+    'Check `one` and https://example.org',
+    'Check [`one`](`two`)',
+    'Check `one`\n```js\nexample()\n```',
+  ]) {
+    await assert.rejects(model(swap)(source, 'out'), /placeholder/);
+  }
+});
 test('only masked prose goes to a translator, no tools or previous history', async () => {
   let count = 0;
   const translate = model((s, req, options, url) => {

@@ -13,6 +13,12 @@ const chat = [
     'The kite is green.',
     '风筝是绿色的。',
   ],
+  [
+    '还有什么变化？',
+    'What else changed?',
+    'I removed the blue-stripe pattern from `kite.svg`.',
+    '我从 `kite.svg` 中移除了 blue-stripe 图案。',
+  ],
 ];
 const dict = new Map(
   chat.flatMap(([zh, en, reply, display]) => [
@@ -68,6 +74,10 @@ const api = await loopback({
       }
       const last = body.messages.at(-1).content.split('\n').at(-1);
       requests.push(body.messages);
+      if (last.startsWith('I removed the ')) {
+        const [pattern, file] = last.match(/⟦[^⟧]+⟧/g) ?? [];
+        return completion(res, `我从 ${file} 中移除了 ${pattern} 图案。`);
+      }
       if (!dict.has(last)) {
         res.writeHead(503);
         res.end();
@@ -141,12 +151,14 @@ try {
     requests.some((m) => m.some((x) => x.content === chat[0][0]) && m.some((x) => x.content === chat[0][2]))
   );
   assert.equal(reviews.length, 1);
-  assert.equal(drafts.length, 2);
-  assert.equal(model.length, 2);
+  assert.equal(drafts.length, chat.length);
+  assert.equal(model.length, chat.length);
+  assert.equal(requests.length, chat.length * 2);
+  assert.doesNotMatch(JSON.stringify([requests, drafts]), /kite\.svg|blue-stripe/);
   assert.doesNotMatch(JSON.stringify([requests, drafts, model]), /它的尾巴/);
   assert.ok(model.every((x) => x.stream));
   console.log(
-    'Claude Code loopback verified two turns, final/stream text, history, direct suggestions and a guarded input.'
+    'Claude Code loopback verified three turns, reordered literals, final/stream text, history, suggestions and a guarded input.'
   );
 } catch (error) {
   console.error('Only local diagnostics:', {

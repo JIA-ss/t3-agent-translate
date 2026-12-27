@@ -119,20 +119,24 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const format = (value) =>
       text.slice(0, text.length - text.trimStart().length) + value + text.slice(text.trimEnd().length);
     const hash = digest(dir + '\0' + text.trim());
+    // Older wrappers restore by position. They must miss the cache rather
+    // than silently swap two literals if the user rolls back this version.
+    const displayHash = !inbound && originals.length > 1 ? 'keyed:' + hash : hash;
     const event = meta.eventId ? digest(String(meta.eventId)) : null;
     if (tx && (meta.replay || event)) {
-      // Reattach this call's literals in the original order, never store raw
-      // code or paths on disk. New live occurrences may have another meaning.
-      const exact = (p) => p.hash === hash || p.reverse === hash;
+      const exact = (p) => p.hash === displayHash || p.hash === hash || p.reverse === hash;
       const pairs = tx.state.archive.concat(tx.state.pairs);
       const match =
         pairs.findLast((p) => event && p.event === event && exact(p)) ??
         (meta.replay ? pairs.findLast((p) => (!event && exact(p)) || p.reverse === hash) : undefined);
       if (match) {
-        const template = match.hash === hash ? match.target : match.source;
-        let i = 0;
-        const rebound = template.replace(/⟦[^⟧]*⟧/g, () => originals[i++]?.key ?? '⟦invalid⟧');
-        if (i === originals.length) return format(restore(rebound));
+        const reverse = match.reverse === hash;
+        const reference = reverse ? match.target : match.source;
+        const template = reverse ? match.source : match.target;
+        // A translated user echo may tokenize differently on the way back.
+        // Treat it as a cache miss rather than guessing a new binding.
+        if ((reference.match(/⟦[^⟧]*⟧/g) ?? []).length === originals.length)
+          return format(restore(template, { display: !inbound && !reverse, reference }));
       }
     }
     const live = tx && !meta.replay;
@@ -183,7 +187,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       messages.splice(0, messages.length, first, ...kept, current);
     }
     function validate(result) {
-      const translated = restore(result);
+      const translated = restore(result, { display: !inbound });
       if (secrets.test(translated) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(translated))
         throw new Error('unsafe output');
       if (inbound) {
@@ -216,7 +220,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         source,
         role,
         target: result,
-        hash,
+        hash: displayHash,
         event,
         reverse: inbound ? digest('out\0' + translated) : null,
       };

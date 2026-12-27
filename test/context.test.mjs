@@ -153,6 +153,32 @@ test('an invalid translation is retried without history, never transmitted as so
   await assert.rejects(b.translate('检查', 'in', yes));
   assert.equal(b.calls.length, 2);
 });
+
+test('reordered display literals keep their identities on replay after restart and compaction', async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'translate-reorder-'));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const context = { stateDir, maxChars: 1024 };
+  const meta = { ...yes, eventId: 'notice' };
+  const text = 'I removed `privateSetting` from `privateFile`.';
+  const expected = '我从 `privateFile` 中删除了 `privateSetting`。';
+  const a = fixture(context, ({ last, basic }) => {
+    if (!last.includes('removed')) return basic;
+    const [setting, file] = last.match(/⟦[^⟧]+⟧/g);
+    return `我从 ${file} 中删除了 ${setting}。`;
+  });
+  assert.equal(await a.translate(text, 'out', meta), expected);
+  assert.equal(await a.translate(text, 'out', meta), expected);
+  assert.equal(a.calls.length, 1);
+  for (let i = 0; i < 15; i++) await a.translate('检查 ' + 'x'.repeat(100), 'in', yes);
+  assert.doesNotMatch(JSON.stringify(a.calls), /privateSetting|privateFile/);
+  a.translate.close();
+  const b = fixture(context);
+  assert.equal(await b.translate(text, 'out', { ...meta, replay: true }), expected);
+  assert.equal(b.calls.length, 0);
+  b.translate.close();
+  for (const file of await readdir(stateDir))
+    assert.doesNotMatch((await readFile(join(stateDir, file))).toString(), /privateSetting|privateFile/);
+});
 test('concurrent writers cannot silently replace history after a restart', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'translate-db-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
