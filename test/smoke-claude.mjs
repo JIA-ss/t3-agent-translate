@@ -172,9 +172,14 @@ try {
     } else assert.ok(!JSON.stringify(api.events).includes(reply));
     assert.ok(api.events.some((e) => e.type === 'assistant' && e.message.content.some((c) => c.text === zh)));
   }
-  assert.ok(
-    requests.some((m) => m.some((x) => x.content === chat[0][0]) && m.some((x) => x.content === chat[0][2]))
-  );
+  const [q, en, reply, zh] = chat[0];
+  assert.deepEqual(requests.at(-1).slice(1, 5), [
+    { role: 'user', content: 'Translate into English:\n' + q },
+    { role: 'assistant', content: en },
+    { role: 'user', content: 'Translate into Simplified Chinese:\n' + reply },
+    { role: 'assistant', content: zh },
+  ]);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /模拟翻译中断|Original reply during/);
   assert.equal(reviews.length, 0);
   assert.equal(drafts.length, chat.length - 1);
   assert.equal(model.length, chat.length);

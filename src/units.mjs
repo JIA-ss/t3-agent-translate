@@ -81,10 +81,21 @@ function numbers(value) {
   }
   return found;
 }
+// Chinese states a reduced price as what is left of it: "20% off" is 打 8 折 or
+// 八折, and 75 折 or 七五折 leaves 75%.
+function discounts(source, result) {
+  const left = [...withoutKeys(result).matchAll(/(\d+(?:\.\d+)?|[一二三四五六七八九]{1,2})[ \t]*折/g)].map(([, digits]) =>
+    Number(digits.replace(/[一二三四五六七八九]/g, (digit) => '一二三四五六七八九'.indexOf(digit) + 1))
+  );
+  return left.flatMap((value) => {
+    const off = 100 - (value < 10 ? value * 10 : value);
+    return numbers(source).flat().some((number) => Math.abs(number - off) < 1e-9) ? [off] : [];
+  });
+}
 // Small counts can become words ("2 步" and "two steps"). Other values must
 // survive, allowing for 万, million and digit grouping.
 function lostNumber(source, result) {
-  const kept = numbers(result).flat();
+  const kept = [...numbers(result).flat(), ...discounts(source, result)];
   const same = (a, b) => Math.abs(a - b) <= Math.abs(a) * 1e-9;
   return numbers(source).some(
     (options) => !(Number.isInteger(options[0]) && options[0] <= 12) && !options.some((a) => kept.some((b) => same(a, b)))

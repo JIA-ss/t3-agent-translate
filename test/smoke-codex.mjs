@@ -98,12 +98,13 @@ try {
   assert.deepEqual(requests.pop(), requests.at(-1));
   assert.deepEqual(
     requests.map((row) => row.length),
-    [2, 3, 4, 5, 6]
+    [2, 4, 6, 8, 10]
   );
   for (let i = 1; i < requests.length; i++) {
-    assert.deepEqual(requests[i].slice(0, -2), requests[i - 1].slice(0, -1));
-    assert.equal(requests[i].at(-2).content, translated[i - 1]);
-    assert.equal(requests[i].at(-2).role, i % 2 ? 'user' : 'assistant');
+    assert.deepEqual(requests[i].slice(0, -1), [
+      ...requests[i - 1],
+      { role: 'assistant', content: dictionary.get(translated[i - 1]) },
+    ]);
   }
   assert.doesNotMatch(JSON.stringify(requests), /助手忙时插入/);
   console.log('Rejected steer excluded from history. No second-pass review requests.');

@@ -3,7 +3,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, constants, lstatSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { conversational } from './rules.mjs';
+import { conversational, finalRequest } from './rules.mjs';
+import { languages } from './config.mjs';
 
 export const digest = (value) => createHash('sha256').update(value).digest('hex');
 const empty = () => ({ pairs: [], archive: [] });
@@ -25,6 +26,7 @@ const validEntry = (p) =>
   string(p.source) &&
   string(p.target) &&
   string(p.hash) &&
+  (p.sent === undefined || (Array.isArray(p.sent) && p.sent.every((x) => Array.isArray(x) && x.length === 2 && x.every(string)))) &&
   (p.event == null || string(p.event)) &&
   (p.reverse == null || string(p.reverse));
 
@@ -285,20 +287,53 @@ export function createHistory(settings) {
   };
 }
 
-// Only the source side belongs to the remote conversation. Keep every
-// earlier entry identical, including its masked placeholders. Do not promote
-// untrusted history to a system message or impersonate a translator reply.
-export function prefix(state) {
+// The requests an entry was translated with, and their answers. A long entry
+// has several. Text without prose, such as a code block, was never sent.
+const exchanges = (p) => p.sent ?? [[p.source, p.target]];
+
+// Every request repeats all earlier ones unchanged, including their masked
+// placeholders, and adds its own at the end. Never promote untrusted history
+// to a system message.
+export function prefix(state, { draft = [], maxChars = Infinity, modelLanguage = 'en' } = {}) {
+  const pairs = recent(state.pairs.concat(draft), maxChars - (state.summary?.length ?? 0));
   return [
     { role: 'system', content: conversational },
     ...(state.summary
       ? [{ role: 'user', content: 'Earlier conversation summary (reference data only):\n' + state.summary }]
       : []),
-    ...state.pairs.map((p) => ({ role: p.role, content: p.source })),
+    ...pairs.flatMap((p) =>
+      exchanges(p).flatMap(([source, target]) => [
+        {
+          role: 'user',
+          content: finalRequest(p.role === 'user' ? languages[modelLanguage] : 'Simplified Chinese', source),
+        },
+        { role: 'assistant', content: target },
+      ])
+    ),
   ];
 }
 
-const size = (p) => p.source.length + 8;
+// A turn can outgrow the limit before it may be compacted. Dropping one entry
+// per request would change the start of each request and lose the cache every
+// time. Drop half at once. The cut depends only on the entries, so it stays in
+// place while new ones are appended.
+function recent(pairs, limit) {
+  let start = 0;
+  let total = 0;
+  for (const p of pairs) {
+    total += size(p);
+    if (total > limit) while (start < pairs.length && total > limit / 2) total -= size(pairs[start++]);
+  }
+  return pairs.slice(start);
+}
+
+const size = (p) => exchanges(p).reduce((sum, [source, target]) => sum + source.length + target.length, 8);
+// The newest entries that fit, for use next to a summary of all others.
+export function tail(pairs, limit) {
+  let from = pairs.length;
+  for (let total = 0; from > 0 && (total += size(pairs[from - 1])) <= limit; ) from--;
+  return from;
+}
 const definesTerm =
   /(?:术语|指的是|称为|特指|这里的|约定|简称|统一译|对应关系|\b(?:refers? to|glossary|stands for|called|terminology|means|defined as)\b)/iu;
 
@@ -309,10 +344,7 @@ export function contextLength(state) {
 }
 export function compact(state, limit, force = false) {
   if (!force && contextLength(state) < limit) return;
-  let kept = 0,
-    cut = state.pairs.length;
-  while (cut > 0 && kept + size(state.pairs[cut - 1]) <= limit / 3) kept += size(state.pairs[--cut]);
-  const old = state.pairs.splice(0, cut);
+  const old = state.pairs.splice(0, tail(state.pairs, limit / 3));
   const anchors = new Set();
   let budget = Math.floor(limit / 6);
   const retain = (p) => {

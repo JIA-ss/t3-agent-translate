@@ -169,7 +169,7 @@ test('input skips translate when block contains only runtime metadata', async ()
   assert.equal(calls.length, 0);
 });
 
-test('input fails closed on malformed or ambiguous T3 wrapper tags', async () => {
+test('input handles unknown wrapper text as ordinary user prose', async () => {
   const { translate, calls } = makeRecorder();
   const adapter = createAntigravity({ translate, failureText: '[翻译失败]' });
 
@@ -187,58 +187,39 @@ test('input fails closed on malformed or ambiguous T3 wrapper tags', async () =>
   ];
 
   for (const text of badTexts) {
-    await assert.rejects(() =>
-      adapter.input({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'session/prompt',
-        params: {
-          sessionId: 'sess_bad',
-          prompt: [{ type: 'text', text }],
-        },
-      })
-    );
+    const before = calls.length;
+    const out = await adapter.input(prompt(text));
+    assert.ok(calls.length > before);
+    assert.match(out.params.prompt[0].text, /EN\(/);
+    if (text.includes('你好')) assert.ok(calls.slice(before).some((c) => c.text.includes('你好')));
   }
-  assert.equal(calls.length, 0);
 });
 
-test('input throws on attachments, unknown blocks, and invalid prompt payloads without partial mutation', async () => {
-  const { translate } = makeRecorder({ 'in:你好': 'Hello' });
-  const adapter = createAntigravity({ translate, failureText: '[翻译失败]' });
+function prompt(text, id = 1, sessionId = 's') {
+  return { id, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text }] } };
+}
 
-  const unsupportedBlocks = [
+test('input passes through attachments and unknown data while translating adjacent text only', async () => {
+  const { translate, calls } = makeRecorder({ 'in:你好': 'Hello' });
+  const adapter = createAntigravity({ translate });
+  const blocks = [
     { type: 'image', data: 'AAAA', mimeType: 'image/png' },
     { type: 'audio', data: 'AAAA', mimeType: 'audio/wav' },
-    { type: 'resource', resource: { uri: 'file:///a.txt', text: 'abc' } },
+    { type: 'resource', resource: { uri: 'file:///a.txt', text: '私密材料' } },
     { type: 'resource_link', uri: 'file:///a.pdf', name: 'a.pdf' },
-    { type: 'future_block', payload: {} },
+    { type: 'future_block', text: '私密材料' },
     { text: 'missing type' },
     { type: 'text', text: 42 },
   ];
-
-  for (const block of unsupportedBlocks) {
-    const firstText = { type: 'text', text: '你好' };
-    await assert.rejects(() =>
-      adapter.input({
-        jsonrpc: '2.0',
-        id: 9,
-        method: 'session/prompt',
-        params: {
-          sessionId: 'sess_att',
-          prompt: [firstText, block],
-        },
-      })
-    );
-    assert.equal(firstText.text, '你好');
-  }
-
-  await assert.rejects(() =>
-    adapter.input({
-      jsonrpc: '2.0',
-      id: 10,
-      method: 'session/prompt',
-      params: { sessionId: 'sess_bad_params', prompt: 'not-an-array' },
-    })
+  const msg = prompt('你好');
+  msg.params.prompt.push(...structuredClone(blocks));
+  assert.deepEqual((await adapter.input(msg)).params.prompt, [{ type: 'text', text: 'Hello' }, ...blocks]);
+  const malformed = prompt('你好');
+  malformed.params.prompt = 'not-an-array';
+  assert.deepEqual(await adapter.input(structuredClone(malformed)), malformed);
+  assert.deepEqual(
+    calls.map((c) => c.text),
+    ['你好']
   );
 });
 
@@ -1287,4 +1268,157 @@ test('oversize summaries and local observation errors never break ACP forwarding
   await a.done('throws');
   delete a.translate.compact;
   await a.done('disabled');
+});
+
+test('ACP preserves both exact runtime feedback instructions and translates surrounding prose', async () => {
+  const { translate, calls } = makeRecorder();
+  const a = createAntigravity({ translate });
+  const runtime =
+    "<runtime_info>In case you're asked: you are running in T3 Code through the ACP harness.</runtime_info>";
+  for (const line of [
+    'Use `t3_feedback` only when the user asks you to send T3 feedback.',
+    "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use T3 Code, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about T3 Code, never the user's code or other tools.",
+  ]) {
+    const tail =
+      runtime +
+      '\n\n<pull_request_linking>pr</pull_request_linking>\n' +
+      line +
+      '\n\n<workspace_folders>中文目录</workspace_folders>';
+    const msg = prompt('你好\n' + tail + '\n继续');
+    assert.deepEqual(await a.input(msg), prompt('EN(你好)\n' + tail + '\nEN(继续)'));
+  }
+  assert.deepEqual(
+    calls.map((c) => c.text),
+    ['你好', '继续', '你好', '继续']
+  );
+  const near = runtime + '\nUse `t3_feedback` 请检查';
+  assert.deepEqual(await a.input(prompt(near)), prompt(runtime + '\nEN(Use `t3_feedback` 请检查)'));
+});
+
+const acpUpdate = (update, sessionId = 's') => ({ method: 'session/update', params: { sessionId, update } });
+const messageChunk = (text, sessionId) =>
+  acpUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }, sessionId);
+
+test('ACP structured helper leaves the exact prompt and each raw response chunk intact for its session only', async () => {
+  const { groupChunks } = await import('../src/chunks.mjs');
+  const { translate, calls } = makeRecorder();
+  const a = groupChunks(createAntigravity({ translate }));
+  const preamble =
+    'Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\nReturn only the requested JSON object.\n\n';
+  const msg = prompt(preamble + '中文材料');
+  assert.deepEqual(await a.input(structuredClone(msg)), msg);
+  for (const text of ['{"title":', '"Example"}'])
+    assert.deepEqual(await a.output(messageChunk(text)), messageChunk(text));
+  assert.deepEqual(calls, []);
+  assert.deepEqual(
+    await a.output(messageChunk('Hello\n\n', 'other')),
+    messageChunk('ZH(Hello)\n\n', 'other')
+  );
+  await a.output({ id: 1, result: { stopReason: 'end_turn' } });
+  const similar = preamble.replace('JSON', 'XML') + '请检查';
+  assert.deepEqual(await a.input(prompt(similar, 2)), prompt('EN(' + similar + ')', 2));
+  assert.deepEqual(await a.output(messageChunk('Hello\n\n')), messageChunk('ZH(Hello)\n\n'));
+});
+
+test('ACP translates only interaction choice names, titles and form display fields', async () => {
+  const { translate, calls } = makeRecorder();
+  const a = createAntigravity({ translate });
+  const permission = {
+    id: 2,
+    method: 'session/request_permission',
+    params: {
+      toolCall: { toolCallId: 'interaction_abc', title: 'Choose', rawInput: 'private' },
+      options: [
+        { name: 'First', optionId: 'same', kind: 'allow_once' },
+        { name: 'Other', optionId: 'other' },
+      ],
+    },
+  };
+  const shown = await a.output(structuredClone(permission));
+  assert.deepEqual(shown.params.toolCall, { ...permission.params.toolCall, title: 'ZH(Choose)' });
+  assert.deepEqual(shown.params.options, [
+    { ...permission.params.options[0], name: 'ZH(First)' },
+    permission.params.options[1],
+  ]);
+  permission.params.toolCall.toolCallId = 'execute_abc';
+  assert.deepEqual(await a.output(structuredClone(permission)), permission);
+  const action = { id: 2, result: { outcome: { outcome: 'selected', optionId: 'same' } } };
+  assert.deepEqual(await a.input(structuredClone(action)), action);
+  const properties = {
+    q1: { type: 'string', title: 'Choose', oneOf: [{ const: '固定', title: 'First', description: 'Fast' }] },
+    q1_other: { type: 'string', title: 'Other' },
+    q2: { type: 'array', items: { anyOf: [{ const: 'keep', title: 'Keep' }] } },
+  };
+  const form = {
+    id: 'f',
+    method: 'elicitation/create',
+    params: { mode: 'form', message: 'Pick', requestedSchema: { properties, required: ['q1'] } },
+  };
+  const displayed = await a.output(structuredClone(form));
+  assert.equal(displayed.id, 'f');
+  assert.equal(displayed.params.message, 'ZH(Pick)');
+  assert.deepEqual(displayed.params.requestedSchema, {
+    required: ['q1'],
+    properties: {
+      q1: {
+        type: 'string',
+        title: 'ZH(Choose)',
+        oneOf: [{ const: '固定', title: 'ZH(First)', description: 'ZH(Fast)' }],
+      },
+      q1_other: properties.q1_other,
+      q2: { type: 'array', items: { anyOf: [{ const: 'keep', title: 'ZH(Keep)' }] } },
+    },
+  });
+  const reply = {
+    id: 'f',
+    result: { action: 'accept', content: { q1: '固定', q1_other: '另一个', q2: ['keep'] } },
+  };
+  assert.deepEqual((await a.input(reply)).result.content, {
+    q1: '固定',
+    q1_other: 'EN(另一个)',
+    q2: ['keep'],
+  });
+  assert.ok(!calls.some((c) => ['Other', '固定', 'keep', 'private'].includes(c.text)));
+  form.params.mode = 'url';
+  assert.deepEqual(await a.output(structuredClone(form)), form);
+});
+
+test('ACP plan and plan_update keep statuses, order, file plans and failed display fields intact', async () => {
+  const { translate } = makeRecorder({ 'out:Broken': new Error('offline') });
+  const a = createAntigravity({ translate });
+  const entries = [
+    { content: 'First', status: 'completed', priority: 'high' },
+    { content: 'Next', status: 'pending' },
+  ];
+  for (const kind of ['plan', 'plan_update']) {
+    const plan = { type: 'items', planId: 'p', entries };
+    const update = kind === 'plan' ? { sessionUpdate: kind, entries } : { sessionUpdate: kind, plan };
+    const result = (await a.output(acpUpdate(structuredClone(update)))).params.update;
+    const expected = structuredClone(update);
+    (expected.plan ?? expected).entries.forEach((e) => (e.content = 'ZH(' + e.content + ')'));
+    assert.deepEqual(result, expected);
+  }
+  for (const update of [
+    { sessionUpdate: 'plan_update', plan: { type: 'file', uri: 'file:///plan' } },
+    { sessionUpdate: 'plan', entries: [{ content: 'Broken' }] },
+  ])
+    assert.deepEqual(await a.output(acpUpdate(structuredClone(update))), acpUpdate(update));
+});
+
+test('ACP monitor control records bypass translation while similar prose is rendered', async () => {
+  const { translate, calls } = makeRecorder();
+  const a = createAntigravity({ translate });
+  for (const raw of [
+    ' <monitor-event id="x">output</monitor-event>\n',
+    'Monitor "aa00ff11" ended',
+    'Monitor abcdef12-34 ended with status 0',
+  ])
+    assert.deepEqual(await a.output(messageChunk(raw)), messageChunk(raw));
+  assert.deepEqual(calls, []);
+  for (const prose of [
+    'Monitor the process until it has ended',
+    'About <monitor-event id="x">',
+    'Monitor xyz ended',
+  ])
+    assert.deepEqual(await a.output(messageChunk(prose)), messageChunk('ZH(' + prose + ')'));
 });

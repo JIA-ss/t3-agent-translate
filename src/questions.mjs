@@ -4,11 +4,13 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 const han = /\p{Script=Han}/u;
 
 // Two choices with the same translation could not be told apart afterwards.
-function distinct(shown, sources) {
-  const seen = new Set();
+function distinct(shown, sources, taken = []) {
+  const seen = new Set(taken);
   return shown.map((text, i) => {
-    let value = text.trim() || sources[i];
+    const plain = text.trim() || sources[i];
+    let value = plain;
     if (seen.has(value)) value += '（' + sources[i].trim() + '）';
+    for (let n = 2; seen.has(value); n++) value = plain + '（' + n + '）';
     seen.add(value);
     return value;
   });
@@ -92,4 +94,106 @@ export async function displayQuestions(input, translateFields) {
       return result;
     },
   };
+}
+
+// An agent repeats a whole plan or question when one part of it changes. Reuse
+// what is already on the screen, so a step keeps its wording.
+const shownFields = new WeakMap();
+
+// Fill in translated display fields. Keep the protocol moving even if the
+// translator is stalled, and never apply a late result to a sent frame.
+export async function displayFields(translate, fields, sessionId, timeoutMs = 15000) {
+  const shown = shownFields.get(translate) ?? new Map();
+  shownFields.set(translate, shown);
+  const slots = fields.filter(([owner, name]) => {
+    const text = owner?.[name];
+    if (typeof text !== 'string' || !text.trim()) return false;
+    const known = shown.get(JSON.stringify([sessionId, text]));
+    if (known !== undefined) owner[name] = known;
+    return known === undefined;
+  });
+  if (!slots.length) return;
+  const input = slots.map(([owner, name]) => ({ text: owner[name] }));
+  const controller = new AbortController();
+  const meta = { sessionId, signal: controller.signal };
+  let timer;
+  try {
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve();
+      }, timeoutMs);
+    });
+    const work = translate.fields
+      ? translate.fields(input, 'out', meta)
+      : Promise.all(input.map(async ({ text }) => translate(text, 'out', meta)));
+    const values = await Promise.race([work, timeout]);
+    if (Array.isArray(values) && values.length === slots.length)
+      slots.forEach(([owner, name], i) => {
+        if (typeof values[i] !== 'string' || !values[i].trim() || values[i] === owner[name]) return;
+        if (shown.size >= 256) shown.delete(shown.keys().next().value);
+        shown.set(JSON.stringify([sessionId, owner[name]]), values[i]);
+        owner[name] = values[i];
+      });
+  } catch {
+    // The original fields are still in place.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function translateAnswer(text, translate, sessionId) {
+  if (typeof text !== 'string' || !han.test(text)) return text;
+  try {
+    const value = await translate(text, 'in', { sessionId });
+    if (typeof value === 'string' && value.trim()) return value;
+  } catch {
+    // The agent is waiting for a response on this request ID.
+  }
+  return '[The user wrote an answer, but it could not be translated because the translation service failed. Tell the user and ask for the answer again.]';
+}
+
+// Live requests use question IDs. Async messages carry the displayed title
+// followed by a newline and the answer instead.
+export async function codexQuestions(questions, translate, sessionId, asyncMessage = false, taken = []) {
+  const fields = [];
+  const title = asyncMessage ? 'title' : 'question';
+  const rows = questions.filter(isObject).map((q) => {
+    fields.push([q, title]);
+    if (!asyncMessage) fields.push([q, 'header']);
+    const labels = [];
+    if (Array.isArray(q.options))
+      q.options.forEach((option, i) => {
+        const field = asyncMessage ? [q.options, i] : [option, 'label'];
+        const [owner, name] = field;
+        if (typeof owner?.[name] === 'string') {
+          labels.push({ owner, name, original: owner[name] });
+          fields.push(field);
+        }
+        if (!asyncMessage) fields.push([option, 'description']);
+      });
+    return { q, original: q[title], labels };
+  });
+  await displayFields(translate, fields, sessionId);
+  const result = new Map();
+  const titles = distinct(
+    rows.map(({ q }) => String(q[title] ?? '')),
+    rows.map(({ original }) => String(original ?? '')),
+    taken
+  );
+  rows.forEach(({ q, original, labels }, i) => {
+    if (asyncMessage && typeof original === 'string') q[title] = titles[i];
+    const choices = new Map();
+    const shown = distinct(
+      labels.map(({ owner, name }) => owner[name]),
+      labels.map(({ original }) => original)
+    );
+    labels.forEach(({ owner, name, original }, j) => {
+      owner[name] = shown[j];
+      choices.set(shown[j], original);
+    });
+    if (!asyncMessage || typeof original === 'string')
+      result.set(asyncMessage ? q[title] : q.id, { original, choices });
+  });
+  return result;
 }

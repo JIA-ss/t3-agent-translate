@@ -282,11 +282,11 @@ test('accepts only supported stdio chat modes and probe commands', () => {
   assert.throws(() => invocation('codex', ['exec', 'hello']));
   assert.throws(() => invocation('codex', ['app-server', '--listen', 'ws://127.0.0.1:7000']));
 });
-test('only chat inputs use translation and unsupported content returns a protocol error', async () => {
+test('only chat inputs use translation, and text that cannot be sent returns a protocol error', async () => {
   const a = createAdapter('codex', { modelLanguage: 'en' });
   const init = { method: 'initialize', params: { clientInfo: { name: 'fixture' } } };
   assert.equal(await a.rewriteInput(init), init);
-  const bad = { jsonrpc: '2.0', method: 'turn/start', id: 'abc', params: { input: [{ type: 'image' }] } };
+  const bad = { jsonrpc: '2.0', method: 'turn/start', id: 'abc', params: { input: [{ type: 'text', text: '长'.repeat(400001) }] } };
   const r = await a.rewriteInput(bad);
   assert.ok(r instanceof LocalReply);
   assert.equal(r.message.id, 'abc');

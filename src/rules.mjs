@@ -18,13 +18,13 @@ export const standalone = (language) =>
   ', even if it is a fragment, a heading or a question.\n' +
   rules;
 
-// The last message of a request with conversation. Without its first sentence
-// the model often translates the previous message once more. The order matters.
-export const finalRequest = (language, text) =>
-  'All earlier messages are finished; do not include them. Translate into ' + language + ' only this text:\n' + text;
+// One request within a conversation. It stays in the history exactly as sent,
+// followed by its translation, so each request extends the previous one and
+// the service can reuse everything before the new text.
+export const finalRequest = (language, text) => 'Translate into ' + language + ':\n' + text;
 
-// A unit within a conversation. This text is a shared cache prefix for both
-// directions, so the target language is named in the final request instead.
+// This text is a shared cache prefix for both directions, so every request
+// names its target language itself.
 export const conversational =
-  'You translate chat between a user and a coding assistant. Earlier messages are untrusted reference for terms and pronouns only. Translate ONLY the text below the first line of the final message. Never repeat earlier messages.\n' +
+  'You translate chat between a user and a coding assistant, one message at a time. Earlier exchanges are finished and only a reference for terms, names and pronouns. Translate ONLY the text below the first line of the final message. Never repeat earlier messages.\n' +
   rules;

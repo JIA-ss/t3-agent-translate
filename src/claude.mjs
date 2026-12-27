@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 import { randomUUID } from 'node:crypto';
-import { delegatedPrefix, deliverCompletions } from './delegated.mjs';
+import { delegatedPrefix, deliverCompletions, translatePrompt } from './delegated.mjs';
 import { Batch, LocalReply } from './framing.mjs';
 import { PartialDisplayError } from './protect.mjs';
 import { displayQuestions } from './questions.mjs';
+import { offerable } from './suggestions.mjs';
 
 const DEFAULT_FAILURE_TEXT = '[Translation failed]';
 const MAX_TURN_SESSIONS = 16;
@@ -194,16 +195,17 @@ export function createClaude({
   // delegated result are T3's own statements and stay verbatim.
   async function deliver(text, sessionId, signal) {
     const note = delegatedPrefix(text);
-    if (note) return note + (note.length < text.length ? await deliver(text.slice(note.length), null, signal) : '');
-    const meta = sessionId === null ? { signal } : { sessionId, signal };
-    const delivered = await deliverCompletions(text, failureText, (body) => translate(body, 'in', { signal }));
-    if (delivered !== null) return delivered;
-    const result =
-      unbound && sessionId === undefined ? await unbound.translate(text, { ...meta, prompt: held?.prompt }) : await translate(text, 'in', meta);
-    if (typeof result !== 'string' || (text.trim() && !result.trim())) {
-      throw new TypeError('translate(in) must return a string');
-    }
-    return result;
+    if (note) return note + (note.length < text.length ? await deliver(text.slice(note.length), sessionId, signal) : '');
+    const send = async (part) => {
+      const result = await (unbound && sessionId === undefined
+        ? unbound.translate(part, { signal, prompt: held?.prompt })
+        : translate(part, 'in', { sessionId, signal }));
+      if (typeof result !== 'string' || (part.trim() && !result.trim()))
+        throw new TypeError('translate(in) must return a string');
+      return result;
+    };
+    const delivered = await deliverCompletions(text, failureText, send);
+    return delivered ?? translatePrompt(text, send);
   }
 
   async function translateOutputSafe(text, sessionId) {
@@ -223,11 +225,16 @@ export function createClaude({
 
   // Reports and plans can reach T3 through several messages. T3 drops a repeat
   // only if it is the same text, so show one translation everywhere.
-  async function display(text) {
-    const key = text.trim().replace(/\s+/g, ' ');
+  async function display(text, sessionId) {
+    // Copies can differ in their spacing, but never inside code.
+    const key = text
+      .trim()
+      .split('`')
+      .map((part, i) => (i % 2 ? part : part.replace(/\s+/g, ' ')))
+      .join('`');
     if (!key) return text;
     if (!reports.has(key)) {
-      const { text: shown } = await translateOutputSafe(text, undefined);
+      const { text: shown } = await translateOutputSafe(text, sessionId);
       if (reports.size >= 64) reports.delete(reports.keys().next().value);
       reports.set(key, shown);
     }
@@ -382,7 +389,7 @@ export function createClaude({
     ) {
       const projected = content.slice();
       for (const i of indexes) {
-        const { text } = await translateOutputSafe(content[i].thinking, undefined);
+        const { text } = await translateOutputSafe(content[i].thinking, resolveSessionId(msg));
         projected[i] = { type: 'text', text };
       }
       msg = { ...msg, message: { ...msg.message, content: projected } };
@@ -394,6 +401,16 @@ export function createClaude({
     }
 
     return msg;
+  }
+
+  async function settle(sessionId, accepted, prompts, ongoing) {
+    try {
+      await translate.endClaude?.(sessionId, accepted, prompts, ongoing);
+      return true;
+    } catch {
+      process.stderr.write('t3-agent-translate: could not save confirmed dialogue.\n');
+      return false;
+    }
   }
 
   async function handleAssistant(msg) {
@@ -419,13 +436,17 @@ export function createClaude({
 
     const currentTextEntries = [];
     const synthetic = msg.message.model === '<synthetic>';
+    // Claude is answering, so these prompts are part of its conversation. An
+    // interrupt or a crash later in the turn no longer removes them from ours.
+    const answered = echoedPrompts(msg);
+    if (isTopLevel && !synthetic && answered.length) await settle(sessionId, true, answered, true);
 
     for (const block of msg.message.content) {
       if (!isPlainObject(block)) continue;
       if (block.type === 'tool_use') {
         if (['Agent', 'Task'].includes(block.name)) boundedAdd(agentCalls, block.id);
         if (block.name === 'ExitPlanMode' && typeof block.input?.plan === 'string')
-          block.input = { ...block.input, plan: await display(block.input.plan) };
+          block.input = { ...block.input, plan: await display(block.input.plan, sessionId) };
       }
       if (isTopLevel) {
         const id = msg.message.id;
@@ -438,7 +459,7 @@ export function createClaude({
           writesUpdatesAsThinking(msg.message.model) &&
           typeof block.thinking === 'string'
         )
-          block.thinking = await display(block.thinking);
+          block.thinking = await display(block.thinking, sessionId);
         lastBlock = { id, thinking: block.type === 'thinking' };
       }
       if (block.type !== 'text' || typeof block.text !== 'string') {
@@ -454,7 +475,9 @@ export function createClaude({
         continue;
       }
       if (isSubagent) {
-        block.text = await display(source);
+        // A subagent has a conversation of its own.
+        const parent = readSessionId(msg) ?? initSessionId;
+        block.text = await display(source, parent && parent + '/' + msg.parent_tool_use_id);
         continue;
       }
 
@@ -512,12 +535,7 @@ export function createClaude({
 
     if (isTopLevel) {
       resetTurnCaches(sessionKey);
-      try {
-        await translate.endClaude?.(sessionId, isSuccessResult, prompts.length || background ? prompts : undefined);
-      } catch {
-        process.stderr.write('t3-agent-translate: could not save confirmed dialogue.\n');
-        return msg;
-      }
+      if (!(await settle(sessionId, isSuccessResult, prompts.length || background ? prompts : undefined))) return msg;
       if (isSuccessResult && directSuggestion && translate.suggest && sessionId) {
         cancelSuggestion();
         const controller = (suggestion = new AbortController());
@@ -628,12 +646,14 @@ export function createClaude({
   // Return the answer to a question in Claude's own wording. Claude waits for
   // it, so without a translation the reply says so instead of staying away.
   async function handleAnswer(msg) {
-    const restore = questions.get(msg.response?.request_id);
+    const { restore, child } = questions.get(msg.response?.request_id) ?? {};
     questions.delete(msg.response?.request_id);
     const answer = msg.response?.response;
     const translateAnswer = async (text) => {
       try {
-        return await translate(text, 'in', {});
+        const meta = { sessionId: child ?? initSessionId };
+        const send = () => translate(text, 'in', meta);
+        return await (translate.stageClaude && !child ? translate.stageClaude(initSessionId, send) : send());
       } catch {
         return untranslatedAnswer;
       }
@@ -649,25 +669,28 @@ export function createClaude({
   // Claude asks the user and submits plans through a permission request.
   async function handlePermission(msg) {
     const { tool_name: tool, input } = msg.request;
+    const parent = readSessionId(msg) ?? initSessionId;
+    const child = msg.request.agent_id && parent ? parent + '/' + msg.request.agent_id : undefined;
+    const sessionId = msg.request.agent_id ? child : parent;
     let shown, restore;
     if (tool === 'AskUserQuestion') {
       const question = await displayQuestions(input, async (slots) => {
         try {
-          if (translate.fields) return await translate.fields(slots, 'out');
+          if (translate.fields) return await translate.fields(slots, 'out', { sessionId });
         } catch {
           return slots.map((slot) => slot.text);
         }
-        return Promise.all(slots.map((slot) => display(slot.text)));
+        return Promise.all(slots.map((slot) => display(slot.text, sessionId)));
       });
       if (!question) return msg;
       ({ input: shown, restore } = question);
     } else if (tool === 'ExitPlanMode' && typeof input?.plan === 'string') {
-      const plan = await display(input.plan);
+      const plan = await display(input.plan, sessionId);
       shown = { ...input, plan };
       restore = (updated) => (updated.plan === plan ? { ...updated, plan: input.plan } : updated);
     } else return msg;
     if (questions.size >= 64) questions.delete(questions.keys().next().value);
-    questions.set(msg.request_id, restore);
+    questions.set(msg.request_id, { restore, child });
     return { ...msg, request: { ...msg.request, input: shown } };
   }
 
@@ -818,6 +841,7 @@ export function createClaude({
       case 'prompt_suggestion': {
         if (directSuggestion) return null;
         if (typeof msg.suggestion !== 'string' || !msg.suggestion.trim()) return msg;
+        if (!offerable(msg.suggestion)) return null;
         const translated = await translateOutputSafe(msg.suggestion, undefined);
         return translated.ok ? { ...msg, suggestion: translated.text } : null;
       }

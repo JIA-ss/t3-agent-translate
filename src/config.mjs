@@ -12,11 +12,12 @@ export const languages = Object.freeze({
   pt: 'Portuguese',
   ru: 'Russian',
 });
-function historyOptions(value) {
+// DeepSeek reads far more and bills repeated context at a fraction.
+function historyOptions(value, deepseek) {
   if (value === undefined || value === false) return null;
   if (value !== true && (!value || typeof value !== 'object' || Array.isArray(value)))
     throw Error('invalid context');
-  const { compaction = 'local', maxChars = compaction === 'follow' ? 48000 : 12000, stateDir } = value;
+  const { compaction = 'local', maxChars = compaction === 'local' ? 12000 : deepseek ? 240000 : 48000, stateDir } = value;
   if (!['local', 'follow'].includes(compaction)) throw Error('invalid compaction mode');
   if (!Number.isInteger(maxChars) || maxChars < 1024 || maxChars > 250000) throw Error('invalid maxChars');
   if (stateDir !== undefined && (typeof stateDir !== 'string' || !path.isAbsolute(stateDir)))
@@ -56,17 +57,18 @@ export function translatorSettings(value, key) {
     (typeof value.usageDir !== 'string' || !path.isAbsolute(value.usageDir))
   )
     throw Error('use an absolute usageDir');
+  const deepseek = url.origin === 'https://api.deepseek.com';
   return {
     usageDir: value.usageDir,
     suggestions: value.suggestions ?? 'translate',
     url: url.toString(),
-    context: historyOptions(value.context),
+    context: historyOptions(value.context, deepseek),
     key,
     model,
     modelLanguage,
     timeoutMs,
     local,
-    deepseek: url.origin === 'https://api.deepseek.com',
+    deepseek,
   };
 }
 

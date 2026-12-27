@@ -3,6 +3,7 @@ import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
 import { protect, PartialDisplayError } from './protect.mjs';
+import { commandPrefix, splitEnvelope } from './envelope.mjs';
 import { splitCitations } from './citations.mjs';
 import { standalone, finalRequest } from './rules.mjs';
 import { splitUnits, needsTranslation, inspect, hideNumbers, pool } from './units.mjs';
@@ -72,6 +73,10 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   }
   const activePrompts = new Map();
   const owners = new WeakMap();
+  // Claude sessions whose current turn the model is already answering. What
+  // follows is part of the conversation, even while a later prompt waits.
+  const running = new Set();
+  const draftFor = (id) => (running.has(id) ? undefined : activePrompts.get(id));
   const follow =
     settings.context?.compaction === 'follow'
       ? createCompaction({ history, settings, request, secrets })
@@ -271,7 +276,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     await pool(failed, 4, async ([i, best]) => {
       done[i] = outage ? best : await repair(units[i].core, best);
     });
-    return { done, outage, reason: reasons.at(-1), partial, attempted: pending.length };
+    return { done, outage, reason: reasons.at(-1), partial, attempted: pending.length, batches };
   }
 
   async function run(text, dir, tx, meta = {}) {
@@ -280,16 +285,19 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     if (text.length > 400000) throw new Error('text too long');
     if (!text.trim()) return text;
     // T3 and Claude read a leading command only at the very start.
-    const command = inbound ? (/^\s*[/$][a-zA-Z][\w:.-]*(?=\s)/.exec(text)?.[0] ?? '') : '';
+    const typed = inbound || meta.user;
+    const command = typed ? commandPrefix(text) : '';
     if (command) {
       const rest = await run(text.slice(command.length), dir, tx, meta);
       return command + rest;
     }
+    const envelope = typed ? splitEnvelope(text) : null;
+    if (envelope) return envelope((part) => run(part, dir, tx, meta), (slots) => translateFields(slots, dir, meta, tx));
     const cited = inbound ? splitCitations(text) : null;
     if (cited) {
       const head = await run(cited.head, dir, tx, meta);
-      const values = await translateFields(cited.slots, dir, meta);
-      return head + cited.render(values) + (await run(cited.tail, dir, null, meta));
+      const values = await translateFields(cited.slots, dir, meta, tx);
+      return head + cited.render(values) + (await run(cited.tail, dir, tx, meta));
     }
     const guard = protect(text);
     const { masked, prose, restore, originals } = guard;
@@ -339,30 +347,12 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     }
     let context;
     if (live) {
-      const history = prefix(tx.state);
-      if (tx.draft?.length) {
-        // Pending ACP replies can refer to this input, but never expose an
-        // unacknowledged turn to another request or to durable storage.
-        let room = settings.context.maxChars;
-        const kept = [];
-        for (const pair of tx.draft.toReversed()) {
-          room -= pair.source.length + 8;
-          if (room < 0) break;
-          kept.unshift({ role: pair.role, content: pair.source });
-        }
-        // Drop the oldest reference entries first when a streamed turn grows.
-        const prior = history.slice(1);
-        let size = kept.reduce((sum, row) => sum + row.content.length + 8, 0);
-        for (let i = prior.length - 1; i >= 0; i--) {
-          size += prior[i].content.length + 8;
-          if (size > settings.context.maxChars) break;
-          kept.unshift(prior[i]);
-        }
-        history.splice(1, history.length, ...kept);
-      }
+      // Pending replies can refer to this input, but never expose an
+      // unacknowledged turn to another request or to durable storage.
+      const history = prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
       context = (part) => [...history, { role: 'user', content: finalRequest(lang, part) }];
     }
-    const { done, outage, reason, partial, attempted } = await translateUnits(units, {
+    const { done, outage, reason, partial, attempted, batches } = await translateUnits(units, {
       inbound,
       lang,
       context,
@@ -384,10 +374,12 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const result = join(done);
     const translated = restore(result);
     if (tx) {
+      const sent = batches.map((batch) => [units.map((u) => u.core), done].map((all) => batch.map((i) => all[i]).join('\n\n')));
       const record = {
         source,
         role,
         target: result,
+        ...(sent.length === 1 && sent[0][0] === source && sent[0][1] === result ? {} : { sent }),
         hash: keyedHash,
         event,
         reverse: inbound ? digest('out\0' + translated) : null,
@@ -400,11 +392,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   }
   // Short separate texts, such as the options of a question, share a request.
   // Each result stays bound to its own field.
-  async function translateFields(slots, dir, meta = {}) {
+  async function translateFields(slots, dir, meta = {}, tx = null) {
     const values = slots.map((slot) => slot.text);
     const one = async (i) => {
       try {
-        values[i] = await run(slots[i].text, dir, null, meta);
+        values[i] = await run(slots[i].text, dir, tx, meta);
       } catch (error) {
         if (slots[i].own || error instanceof TranslationUnavailable) throw error;
       }
@@ -416,7 +408,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     });
     if (short.length > 1) {
       try {
-        const joined = await run(short.map((i) => slots[i].text.trim()).join('\n\n'), dir, null, meta);
+        const joined = await run(short.map((i) => slots[i].text.trim()).join('\n\n'), dir, tx, meta);
         const parts = joined.split('\n\n');
         if (parts.length !== short.length) throw new BadAnswer('layout mismatch');
         short.forEach((i, n) => (values[i] = slots[i].text.replace(slots[i].text.trim(), () => parts[n])));
@@ -432,7 +424,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     if (typeof text !== 'string') throw new Error('invalid text');
     if (history)
       return history.use(meta.sessionId, (tx) => {
-        if (tx && dir === 'out' && !meta.replay) tx.draft = activePrompts.get(meta.sessionId);
+        // An answer to a form belongs to the prompt that is still pending.
+        if (tx && !meta.replay && (dir === 'out' || !tx.draft)) tx.draft = draftFor(meta.sessionId);
         return run(text, dir, tx, meta);
       });
     const id = dir + '\0' + text;
@@ -475,7 +468,13 @@ export function makeTranslator(settings, fetchImpl = fetch) {
           }),
       };
     };
-  translate.fields = translateFields;
+  translate.fields = (slots, dir, meta = {}) =>
+    history && meta.sessionId
+      ? history.use(meta.sessionId, (tx) => {
+          if (dir === 'out') tx.draft = draftFor(meta.sessionId);
+          return translateFields(slots, dir, meta, tx);
+        })
+      : translateFields(slots, dir, meta);
   translate.atomic = (sessionId, fn, draft) =>
     history
       ? history.use(sessionId, async (tx) => {
@@ -502,17 +501,27 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     translate.stageClaude = (id, fn, prompt) =>
       history.use(id, async (tx) => {
         if (!tx) return fn();
-        const draft = [...(activePrompts.get(id) || [])];
+        // An answer to a question belongs to the turn that asked it.
+        const answer = prompt === undefined && running.has(id);
+        const draft = answer ? [] : [...(activePrompts.get(id) || [])];
         const before = draft.length;
         tx.draft = draft;
         const value = await fn();
+        if (answer) {
+          tx.state.pairs.push(...draft);
+          tx.dirty ||= draft.length > 0;
+          return value;
+        }
         for (const record of draft.slice(before)) owners.set(record, prompt);
         if (draft.length) activePrompts.set(id, draft);
         return value;
       });
-    // Without a list of prompts, a result settles everything before it.
-    translate.endClaude = (id, accepted, prompts) =>
+    // Without a list of prompts, a result settles everything before it. The
+    // first reply that names its prompt settles it too, and the turn goes on.
+    translate.endClaude = (id, accepted, prompts, ongoing) =>
       history.use(id, (tx) => {
+        if (ongoing) running.add(id);
+        else running.delete(id);
         const draft = activePrompts.get(id);
         if (!tx || !draft) return;
         const waits = (record) => prompts && owners.get(record) !== undefined && !prompts.includes(owners.get(record));
@@ -549,6 +558,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   translate.close = () => {
     closing.abort();
     activePrompts.clear();
+    running.clear();
     history?.close();
     usage?.close();
   };

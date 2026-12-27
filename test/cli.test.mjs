@@ -148,3 +148,60 @@ test('Claude keeps the parent process alive after a child display failure and tr
   assert.doesNotMatch(JSON.stringify(api.events),/Checking progress|private-signature|Tests passed|译文暂不可用/);
   assert.equal(api.stderr(),'');
 });
+
+test('T3 schema helpers pass through the CLI while ordinary chats still use adapters', async (t) => {
+  const { invocation } = await import('../src/launch.mjs');
+  for (const [provider, args] of [
+    [
+      'codex',
+      ['exec', '--ephemeral', '--output-schema', 'schema.json', '--output-last-message', 'result', '-'],
+    ],
+    ['claude', ['-p', '--output-format', 'json', '--json-schema', '{}']],
+    [
+      'claude',
+      [
+        '-p',
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--json-schema',
+        '{}',
+      ],
+    ],
+  ]) {
+    const api = await loopback({
+      provider,
+      args,
+      command,
+      env: { TEST_SCHEMA: '1' },
+      handle: () => assert.fail('no translation'),
+    });
+    t.after(() => api.close());
+    const msg = input(provider, q);
+    api.send(msg);
+    assert.deepEqual(await api.receive(() => true), { args, msg });
+  }
+  for (const [provider, args] of cases) assert.equal(invocation(provider, args), 'chat');
+  assert.equal(
+    invocation('claude', ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json']),
+    'chat'
+  );
+  assert.equal(invocation('codex', ['app-server', '--output-schema', 'x']), 'chat');
+  assert.equal(
+    invocation('claude', [
+      '-p',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--',
+      '--json-schema',
+      '{}',
+    ]),
+    'chat'
+  );
+  assert.throws(() => invocation('codex', ['exec', '--output-schema-other', 'x']));
+  assert.throws(() => invocation('claude', ['-p', '--output-format', 'json']));
+});

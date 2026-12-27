@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { loopback, completion, assistantEventStream } from './loopback.mjs';
 
 const command = process.env.CODEX_BIN || execFileSync('which', ['codex'], { encoding: 'utf8' }).trim();
-const questions = ['检查发票', '请复核', '继续'];
-const replies = ['The invoice test passed.', 'Rechecked the invoice.', 'Done.'];
+const questions = ['检查发票。'.repeat(16), '请复核', '继续'];
+const replies = ['The invoice test passed. '.repeat(12).trim(), 'Rechecked the invoice.', 'Done.'];
 const marker = 'MODEL_INTERNAL_COMPACT_MARKER';
 const summary = 'The translation topic is billing.';
 for (const automatic of [false, true]) {
@@ -20,7 +20,9 @@ for (const automatic of [false, true]) {
         return completion(res, summary);
       }
       calls.push(body.messages);
-      return completion(res, last.includes('Translate into English') ? 'Inspect invoices.' : '检查完成。');
+      const input = last.endsWith(questions[0]) ? 'Inspect invoices. '.repeat(16).trim() : 'Inspect invoices.';
+      const output = last.endsWith(replies[0]) ? '检查完成。'.repeat(12) : '检查完成。';
+      return completion(res, last.includes('Translate into English') ? input : output);
     }
     if (path !== '/v1/responses') {
       res.writeHead(404);
@@ -39,7 +41,7 @@ for (const automatic of [false, true]) {
   }
   const args = ['app-server'];
   if (automatic) args.push('-c', 'model_context_window=180000', '-c', 'model_auto_compact_token_limit=50000');
-  const api = await loopback({ command, args, handle, context: { compaction: 'follow' } });
+  const api = await loopback({ command, args, handle, context: { compaction: 'follow', maxChars: 1024 } });
   try {
     await api.call(1, 'initialize', {
       clientInfo: { name: 'translate-test', version: '0.3.0' },

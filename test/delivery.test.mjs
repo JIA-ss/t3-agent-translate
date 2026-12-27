@@ -8,13 +8,21 @@ import { claudeSession, createAdapter } from '../src/launch.mjs';
 import { translatorSettings } from '../src/config.mjs';
 import { usageReport } from '../src/usage.mjs';
 
+const exchange = (source, target, language = 'English') => [
+  { role: 'user', content: 'Translate into ' + language + ':\n' + source },
+  { role: 'assistant', content: target },
+];
+const start = exchange('开始', 'Start');
+const finish = exchange('结束', 'Finish');
+const done = exchange('Done.', '完成。', 'Simplified Chinese');
+
 function fixture(provider, options = {}) {
   const calls = [];
   const settings = translatorSettings(
     {
       baseUrl: 'http://localhost:1/v1',
       model: 'fake',
-      context: { compaction: 'follow', stateDir: options.dir },
+      context: { compaction: 'follow', stateDir: options.dir, maxChars: options.maxChars },
       usageDir: options.dir,
     },
     ''
@@ -29,7 +37,8 @@ function fixture(provider, options = {}) {
     if (options.offline) return new Response('fetch failed', { status: 404 });
     if (options.status) return new Response(null, { status: options.status });
     const content =
-      { 开始: 'Start', 结束: 'Finish', Start: '启动', 'Done.': '完成。', 'Next?': '继续吗？' }[q] ??
+      options.translate?.(q) ??
+      { 开始: 'Start', 结束: 'Finish', 检查: 'Check', Start: '启动', 'Done.': '完成。', 'Next?': '继续吗？' }[q] ??
       options.candidate ??
       'Do not deploy.';
     return Response.json({
@@ -95,7 +104,7 @@ for (const provider of ['codex', 'antigravity']) {
     a.close();
     a = fixture(provider, { dir });
     await a.ask(4, '结束');
-    assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [{ role: 'user', content: '不要部署' }]);
+    assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), exchange('不要部署', 'Do not deploy.'));
     a.close();
     const report = usageReport(dir);
     assert.equal(report.totals.cacheHitRatio, 0.64);
@@ -135,7 +144,7 @@ test('ACP rejection also discards provisionally translated streaming replies', a
     },
   });
   await a.settle(1, false);
-  assert.equal(a.calls[1].messages[1].content, '开始');
+  assert.deepEqual(a.calls[1].messages.slice(1, -1), start);
   await a.ask(2, '结束');
   assert.equal(a.calls.at(-1).messages.length, 2);
   a.close();
@@ -182,7 +191,7 @@ test('Codex failed steer cannot leak through an echo or contaminate an accepted 
   assert.equal(a.calls.length, before + 1);
   assert.equal(replay.params.item.content[0].text, '启动');
   await a.ask(4, '开始');
-  assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [{ role: 'user', content: '结束' }]);
+  assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), finish);
   a.close();
 });
 test('ACP cancelled and refused turns leave no committed input', async () => {
@@ -211,7 +220,7 @@ test('Claude translates status words and negations once including the first unbo
     a.close();
   }
 });
-test('Claude drops rejected inputs and partial answers without passing thinking, error or tool text to translator', async () => {
+test('Claude drops unacknowledged turns on error and keeps private blocks out of translation', async () => {
   for (const id of ['', 's']) {
     const a = fixture('claude');
     await a.rewriteInput(claudeUser('开始', id));
@@ -230,7 +239,7 @@ test('Claude drops rejected inputs and partial answers without passing thinking,
       },
     });
     assert.deepEqual(response.message.content.slice(0, 2), blocks);
-    assert.equal(a.calls[1].messages[1].content, '开始');
+    assert.deepEqual(a.calls[1].messages.slice(1, -1), start);
     await a.rewriteOutput({
       type: 'result',
       session_id: 's',
@@ -264,10 +273,7 @@ test('Claude success stores the input and final answer once across restart', asy
   a.close();
   a = fixture('claude', { dir });
   await a.rewriteInput(claudeUser('结束'));
-  assert.deepEqual(a.calls[0].messages.slice(1, -1), [
-    { role: 'user', content: '开始' },
-    { role: 'assistant', content: 'Done.' },
-  ]);
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), [...start, ...done]);
   a.close();
 });
 test('a T3 delegation keeps its machine prefix but never submits it for translation', async () => {
@@ -290,18 +296,22 @@ test('a T3 delegation keeps its machine prefix but never submits it for translat
     a.close();
   }
 });
-test('untrusted and nested sender notes fail closed', async () => {
-  const a = fixture('codex');
+test('sender notes are kept anywhere in a message, and the text around them is translated', async () => {
   const note = '[T3 Code: the agent in T3 thread "fixture" sent this message, not the user.]\n\n';
-  assert.equal((await a.ask(1, note + '开始')).message.error.code, -32008);
-  const x = await a.rewriteInput({
-    method: 'turn/start',
-    id: 3,
-    params: { turnTrigger: 'agent', threadId: 's', input: [{ type: 'text', text: note + note + '开始' }] },
-  });
-  assert.equal(x.message.error.code, -32008);
-  assert.equal(a.calls.length, 0);
-  a.close();
+  for (const provider of ['claude', 'codex', 'antigravity']) {
+    const a = fixture(provider);
+    const send = async (text) => {
+      if (provider === 'claude') return (await a.rewriteInput(claudeUser(text))).message.content;
+      const { params } = await a.ask(text.length, text);
+      await a.settle(text.length);
+      return (params.input ?? params.prompt)[0].text;
+    };
+    assert.equal(await send(note + '开始'), note + 'Start');
+    assert.equal(await send(note + note + '开始'), note + note + 'Start');
+    assert.equal(await send('开始\n\n' + note + '结束'), 'Start\n\n' + note + 'Finish');
+    assert.doesNotMatch(JSON.stringify(a.calls), /fixture|T3 Code/);
+    a.close();
+  }
 });
 
 const completionHeader =
@@ -328,7 +338,7 @@ test('extra text is translated normally and never dropped as a status marker', a
   }
 });
 
-test('Claude translates only SDK-marked public narration, without signatures, history or duplicate result text', async () => {
+test('Claude adds only SDK-marked public narration to history, once and without signatures', async () => {
   const a = fixture('claude', { candidate: '正在测试。' });
   await a.rewriteInput(claudeUser('开始'));
   const block = { type: 'thinking', thinking: 'Testing now.', signature: 'opaque-signature' };
@@ -356,11 +366,15 @@ test('Claude translates only SDK-marked public narration, without signatures, hi
   assert.deepEqual(projected.message.content, [{ type: 'text', text: '正在测试。' }]);
   assert.equal(projected.narration_block_indexes, undefined);
   assert.equal(a.calls.length, 2);
-  assert.equal(a.calls[1].messages.length, 2);
-  assert.doesNotMatch(JSON.stringify(a.calls[1]), /opaque-signature|开始/);
+  assert.deepEqual(a.calls[1].messages.slice(1, -1), start);
   await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 's', result: 'Done.' });
   await a.rewriteInput(claudeUser('结束'));
-  assert.doesNotMatch(JSON.stringify(a.calls.slice(2)), /Testing now|opaque-signature|正在测试/);
+  assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [
+    ...start,
+    ...exchange('Testing now.', '正在测试。', 'Simplified Chinese'),
+    ...done,
+  ]);
+  assert.doesNotMatch(JSON.stringify(a.calls), /opaque-signature/);
   a.close();
 });
 
@@ -574,7 +588,7 @@ test('Claude retains the exact user envelope across an outage and accepts an exp
     await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 's' });
     await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 's', result: '' });
     await a.rewriteInput(claudeUser('开始'));
-    assert.equal(a.calls[2].messages.filter((m) => m.content === '不要部署').length, 1);
+    assert.deepEqual(a.calls[2].messages.slice(1, -1), exchange('不要部署', 'Do not deploy.'));
     a.close();
   }
 });
@@ -682,13 +696,188 @@ async function historyFixture(t) {
     const reader = fixture('claude', { dir });
     try {
       await reader.rewriteInput(claudeUser('检查', session));
-      return reader.calls[0].messages.slice(1, -1).map((m) => m.content);
+      return reader.calls[0].messages.slice(1, -1);
     } finally {
       reader.close();
     }
   }
   return { open, persisted };
 }
+
+const reply = (id, text, uuid) => ({
+  type: 'assistant',
+  session_id: 's',
+  user_message_uuids: uuid ? [uuid] : [],
+  message: { id, role: 'assistant', content: [{ type: 'text', text }] },
+});
+const interrupted = (uuid) => ({
+  type: 'result',
+  session_id: 's',
+  subtype: 'error_during_execution',
+  terminal_reason: 'aborted_streaming',
+  is_error: true,
+  user_message_uuids: [uuid],
+});
+
+test('one long unconfirmed Claude turn drops half its context only when full', async (t) => {
+  const maxChars = 1024;
+  const a = fixture('claude', {
+    maxChars,
+    translate: (q) => q.startsWith('Working') ? q.replace('Working on step', '正在处理步骤') : undefined,
+  });
+  t.after(() => a.close());
+  await a.rewriteInput(prompt('first', '开始'));
+  const count = 160;
+  for (let i = 0; i < count; i++) await a.rewriteOutput(reply(String(i), 'Working on step ' + i));
+  assert.equal(a.calls.length, count + 1);
+  let cuts = 0;
+  let previous = start;
+  const size = (messages) =>
+    messages.reduce((total, { role, content }) =>
+      total + (role === 'user' ? content.split('\n')[1].length + 8 : content.length), 0);
+  for (const [i, { messages }] of a.calls.slice(1).entries()) {
+    const history = messages.slice(1, -1);
+    assert.ok(size(history) <= maxChars);
+    if (size(previous) > maxChars) {
+      cuts++;
+      assert.ok(size(history) <= maxChars / 2 && size(history) > maxChars / 2 - 40);
+      assert.deepEqual(history, previous.slice(-history.length));
+    } else assert.deepEqual(history, previous);
+    previous = [...history, ...exchange('Working on step ' + i, '正在处理步骤 ' + i, 'Simplified Chinese')];
+  }
+  assert.ok(cuts >= 5 && cuts <= 10);
+});
+
+test('Claude keeps plans, choices, free text and delegated reports exactly once and isolates children', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const plan = 'Review the logs.';
+  const question = 'Which files?\n\nAll files\n\nChanged files';
+  const choices = '哪些文件？\n\n所有文件\n\n改动的文件';
+  const answers = {
+    [plan]: '检查日志。',
+    [question]: choices,
+    还有测试: 'Also tests',
+    复核完成: 'Review complete',
+  };
+  const a = open({ translate: (q) => answers[q] });
+  await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 's' });
+  await a.rewriteInput(prompt('first', '开始'));
+  const proposal = reply('plan', '', 'first');
+  proposal.message.content = [{ type: 'tool_use', name: 'ExitPlanMode', input: { plan } }];
+  await a.rewriteOutput(proposal);
+  const permission = (tool_name, input) => a.rewriteOutput({
+    type: 'control_request',
+    request_id: tool_name,
+    request: { subtype: 'can_use_tool', tool_name, input },
+  });
+  await permission('ExitPlanMode', { plan });
+  await permission('AskUserQuestion', {
+    questions: [{ question: 'Which files?', options: [{ label: 'All files' }, { label: 'Changed files' }] }],
+  });
+  const result = await a.rewriteInput({
+    type: 'control_response',
+    response: {
+      subtype: 'success', request_id: 'AskUserQuestion',
+      response: { behavior: 'allow', updatedInput: { answers: { '哪些文件？': '所有文件, 还有测试' } } },
+    },
+  });
+  assert.deepEqual(result.response.response.updatedInput.answers, { 'Which files?': 'All files, Also tests' });
+  await a.rewriteOutput(success({ user_message_uuid: 'first' }));
+  await a.rewriteInput(prompt('report', heading('completed') + ':\n复核完成'));
+  await a.rewriteOutput(success({ user_message_uuid: 'report' }));
+  const expected = [
+    ...start,
+    ...exchange(plan, answers[plan], 'Simplified Chinese'),
+    ...exchange(question, choices, 'Simplified Chinese'),
+    ...exchange('还有测试', answers.还有测试),
+    ...exchange('复核完成', answers.复核完成),
+  ];
+  assert.equal(a.calls.length, 5);
+  for (const [i, call] of a.calls.entries()) assert.deepEqual(call.messages.slice(1), expected.slice(0, i * 2 + 1));
+  for (const text of ['Start', 'Done.'])
+    await a.rewriteOutput({ ...reply(text, text, 'child'), parent_tool_use_id: 'task' });
+  assert.equal(a.calls[5].messages.length, 2);
+  const child = exchange('Start', '启动', 'Simplified Chinese');
+  assert.deepEqual(a.calls[6].messages.slice(1, -1), child);
+  assert.deepEqual(await persisted('s/task'), [...child, ...done]);
+  assert.deepEqual(await persisted(), expected);
+});
+
+test('Claude persists a named prompt and each shown reply before an interrupt', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const a = open();
+  await a.rewriteInput(prompt('first', '开始'));
+  assert.deepEqual(await persisted(), []);
+  await a.rewriteOutput(reply('progress', 'Start', 'first'));
+  const progress = exchange('Start', '启动', 'Simplified Chinese');
+  assert.deepEqual(await persisted(), [...start, ...progress]);
+  await a.rewriteOutput(reply('answer', 'Done.', 'first'));
+  assert.deepEqual(await persisted(), [...start, ...progress, ...done]);
+  await a.rewriteOutput(interrupted('first'));
+  assert.deepEqual(await persisted(), [...start, ...progress, ...done]);
+});
+
+test('Claude drops an unanswered prompt even after synthetic or child messages name it', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const a = open();
+  await a.rewriteInput(prompt('first', '开始'));
+  const status = reply('status', 'Start', 'first');
+  status.message.model = '<synthetic>';
+  await a.rewriteOutput(status);
+  await a.rewriteOutput({ ...reply('child', 'Done.', 'first'), parent_tool_use_id: 'task' });
+  assert.deepEqual(await persisted(), []);
+  await a.rewriteOutput(interrupted('first'));
+  assert.deepEqual(await persisted(), []);
+  assert.deepEqual(await persisted('s/task'), done);
+});
+
+test('answering the first Claude prompt never commits a queued second prompt', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const a = open();
+  await a.rewriteInput(prompt('first', '开始'));
+  await a.rewriteInput(prompt('second', '结束'));
+  await a.rewriteOutput(reply('answer', 'Done.', 'first'));
+  const before = await persisted();
+  await a.rewriteOutput(interrupted('second'));
+  const expected = [...start, ...done];
+  assert.deepEqual([before, await persisted()], [expected, expected]);
+});
+
+test('an answered question stays in context when its Claude turn is interrupted', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const a = open({ translate: (q) => ({ 'Which files?\n\nAll\n\nSome': '哪些文件？\n\n全部\n\n部分', 还有测试: 'Also tests' })[q] });
+  await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 's' });
+  await a.rewriteInput(prompt('first', '开始'));
+  await a.rewriteOutput(reply('answer', 'Done.', 'first'));
+  await a.rewriteInput(prompt('second', '结束'));
+  await a.rewriteOutput({
+    type: 'control_request',
+    request_id: 'ask',
+    request: {
+      subtype: 'can_use_tool',
+      tool_name: 'AskUserQuestion',
+      input: { questions: [{ question: 'Which files?', options: [{ label: 'All' }, { label: 'Some' }] }] },
+    },
+  });
+  await a.rewriteInput({
+    type: 'control_response',
+    response: {
+      subtype: 'success',
+      request_id: 'ask',
+      response: { behavior: 'allow', updatedInput: { answers: { '哪些文件？': '还有测试' } } },
+    },
+  });
+  await a.rewriteOutput(interrupted('first'));
+  const kept = await persisted();
+  assert.deepEqual(kept.filter((m) => m.role === 'assistant').map((m) => m.content), [
+    'Start',
+    '完成。',
+    '哪些文件？\n\n全部\n\n部分',
+    'Also tests',
+  ]);
+  await a.rewriteOutput(success({ user_message_uuid: 'second' }));
+  assert.deepEqual(await persisted(), [...kept, ...finish]);
+});
 
 test('a launch hint supplies context before init and only pending records move to the announced session', async (t) => {
   const { open, persisted } = await historyFixture(t);
@@ -697,11 +886,11 @@ test('a launch hint supplies context before init and only pending records move t
   await seed.rewriteOutput(success({ session_id: hint, user_message_uuid: 'old' }));
   const a = open({ sessionHint: claudeSession(['--resume', hint]) });
   await a.rewriteInput(prompt('new', '结束', ''));
-  assert.deepEqual(a.calls[0].messages.slice(1, -1), [{ role: 'user', content: '开始' }]);
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), start);
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: actual });
   await a.rewriteOutput(success({ session_id: actual, user_message_uuid: 'new' }));
-  assert.deepEqual(await persisted(hint), ['开始']);
-  assert.deepEqual(await persisted(actual), ['结束']);
+  assert.deepEqual(await persisted(hint), start);
+  assert.deepEqual(await persisted(actual), finish);
 });
 
 test('only named prompts become durable, background results leave pending prompts active', async (t) => {
@@ -713,11 +902,11 @@ test('only named prompts become durable, background results leave pending prompt
   await a.rewriteOutput(success({ origin: { kind: 'task-notification' } }));
   assert.deepEqual(await persisted(), []);
   await a.rewriteOutput(success({ user_message_uuid: 'first' }));
-  assert.deepEqual(await persisted(), ['开始']);
+  assert.deepEqual(await persisted(), start);
   const rejected = () => a.rewriteInput(prompt('failed', '长'.repeat(400001)));
   assert.equal((await rejected()).message.state, 'refused');
   await a.rewriteOutput(success({ user_message_uuids: ['second', 'third'] }));
-  assert.deepEqual(await persisted(), ['开始', '结束', '检查']);
+  assert.deepEqual(await persisted(), [...start, ...finish, ...exchange('检查', 'Check')]);
   assert.equal((await rejected()).message.type, 'result');
 });
 
@@ -728,9 +917,9 @@ test('pre-init prompts remain individually identifiable after the session is ann
   await a.rewriteInput(prompt('second', '结束', ''));
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 's' });
   await a.rewriteOutput(success({ user_message_uuid: 'first' }));
-  assert.deepEqual(await persisted(), ['开始']);
+  assert.deepEqual(await persisted(), start);
   await a.rewriteOutput(success({ user_message_uuid: 'second' }));
-  assert.deepEqual(await persisted(), ['开始', '结束']);
+  assert.deepEqual(await persisted(), [...start, ...finish]);
 });
 
 test('a result arriving during the next translation cannot duplicate the preceding turn', async (t) => {
@@ -747,9 +936,9 @@ test('a result arriving during the next translation cannot duplicate the precedi
   const result = a.rewriteOutput(success({ user_message_uuid: 'first' }));
   resume.resolve();
   await Promise.all([result, next]);
-  assert.deepEqual(await persisted(), ['开始']);
+  assert.deepEqual(await persisted(), start);
   await a.rewriteOutput(success({ user_message_uuid: 'second' }));
-  assert.deepEqual(await persisted(), ['开始', '结束']);
+  assert.deepEqual(await persisted(), [...start, ...finish]);
 });
 
 test('an outage answers a permission request without Chinese and without stalling Claude', async (t) => {

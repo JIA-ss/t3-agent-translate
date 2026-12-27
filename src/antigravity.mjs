@@ -1,49 +1,8 @@
-// ACP v1/v2 message translator for local Antigravity (`agy acp`) sessions.
-//
-// Supported scope:
-// - Input (`input(msg)`):
-//   - Translates only ordinary `type: "text"` blocks inside `session/prompt`.
-//   - Preserves T3-injected instruction wrapper blocks (`<t3_code_instructions>`,
-//     `<t3_code_orchestration_instructions>`, `<user_request>`, `<runtime_info>`,
-//     `<pull_request_linking>`, `<workspace_folders>`) verbatim without sending
-//     them to `translate`.
-//   - Fails closed (throws) on attachment blocks (`image`, `audio`, `resource`,
-//     `resource_link`), unknown content block types, malformed prompt payloads,
-//     and malformed or ambiguous T3 wrapper tags (including trailing unlabeled
-//     injected text after `</runtime_info>`).
-//   - Passes through all non-`session/prompt` messages untouched, preserving
-//     authentication, permission, MCP, tool, session lifecycle, and metadata
-//     fields (`_meta`, `annotations`, `idempotencyKey`, etc.).
-// - Output (`output(msg)`):
-//   - Translates assistant reply text inside `session/update` notifications for
-//     both ACP v1/v2 `agent_message_chunk` (single `content` block, optional
-//     `messageId` in v1) and ACP v2 `agent_message` (upsert with `content[]`).
-//   - Handles session replay (`session/load`, `session/resume`) using a bounded
-//     per-session/per-message cache, including accumulated chunk replay as an
-//     `agent_message` upsert.
-//   - Translates streaming chunks chunk-by-chunk while preserving leading and
-//     trailing whitespace and skipping whitespace-only chunks. It does not
-//     buffer across chunks to merge mid-word/mid-sentence boundaries or parse
-//     multi-chunk fenced code blocks; callers should ensure `translate` preserves
-//     inline code, paths, and identifiers.
-//   - When `translate` fails (throws or returns an empty/non-string value) for
-//     assistant output, falls back to the original text verbatim (preserving
-//     whitespace and formatting), skips caching the failed segment so later
-//     replays/upserts can retry, and continues emitting subsequent chunks in
-//     order without suppression or duplication.
-//   - Tracks ACP v1/v2 `compaction_update` and `compaction_summary_chunk`
-//     notifications per `(sessionId, compactionId)` and invokes
-//     `translate.compact?.(sessionId, { eventId, summary })` once per live
-//     completed compaction, skipping `session/load`/`session/resume` replay,
-//     incomplete/failed/cancelled/unknown statuses, and updates without a
-//     reliable `sessionId` or `compactionId`. Passes compaction messages through
-//     unchanged and does not infer compaction or summaries from ordinary chat,
-//     thoughts, tool outputs, or `/compact` prompt text.
-//   - Passes through chain-of-thought (`agent_thought*`), tool calls
-//     (`tool_call*`), user echoes (`user_message*`), and all other updates,
-//     requests, and responses untouched.
-//
-// No process spawning, networking, or CLI logic lives in this module.
+import { displayFields, translateAnswer } from './questions.mjs';
+import { renderChunk } from './chunks.mjs';
+import { translatePrompt } from './delegated.mjs';
+import { evidenceOnly } from './envelope.mjs';
+import { PartialDisplayError } from './protect.mjs';
 
 const DEFAULT_FAILURE_TEXT = '[translation failed]';
 const MAX_SESSIONS = 12;
@@ -57,24 +16,21 @@ const MAX_COMPACTION_SUMMARY_CHARS = 128 * 1024;
 const TERMINAL_FAILURE_COMPACTION_STATUSES = new Set(['failed', 'cancelled']);
 const UNSCOPED_SESSION = Symbol('unscoped');
 
-const LEADING_INSTRUCTION_TAGS = ['t3_code_instructions', 't3_code_orchestration_instructions'];
+function monitorRecord(value) {
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  return (
+    /^<monitor-event\s[^>]*(?:\/>|>(?:(?!<\/monitor-event>)[\s\S])*<\/monitor-event>)$/i.test(text) ||
+    /^Monitor\s+(["']?)[0-9a-f-]{8,}\1\s+ended\b[^\r\n]*$/i.test(text)
+  );
+}
 
-const RESERVED_WRAPPER_TAGS = [
-  '<t3_code_instructions>',
-  '</t3_code_instructions>',
-  '<t3_code_orchestration_instructions>',
-  '</t3_code_orchestration_instructions>',
-  '<user_request>',
-  '</user_request>',
-  '<runtime_info>',
-  '</runtime_info>',
-  '<pull_request_linking>',
-  '</pull_request_linking>',
-  '<workspace_folders>',
-  '</workspace_folders>',
+const helperPrompt =
+  'Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\nReturn only the requested JSON object.\n\n';
+const feedback = [
+  'Use `t3_feedback` only when the user asks you to send T3 feedback.',
+  "`t3_feedback` reports are wanted and cheap. Send one, then continue, when a T3 tool or `t3` command fails or gives a wrong result, the user corrects how you use T3 Code, or a T3 capability you looked for is missing. Once per problem; also when the user asks. Only about T3 Code, never the user's code or other tools.",
 ];
-
-const TRAILING_SECTION_TAGS = ['pull_request_linking', 'workspace_folders'];
 
 const TURN_BOUNDARY_UPDATES = new Set([
   'tool_call',
@@ -118,13 +74,6 @@ function lruSet(map, key, value, maxSize) {
   map.set(key, value);
 }
 
-function containsReservedTag(text) {
-  for (const tag of RESERVED_WRAPPER_TAGS) {
-    if (text.includes(tag)) return true;
-  }
-  return false;
-}
-
 function splitWhitespace(text) {
   const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
   return {
@@ -134,194 +83,34 @@ function splitWhitespace(text) {
   };
 }
 
-function stripOuterSingleNewline(text) {
-  let lead = '';
-  let trail = '';
-  let inner = text;
-  if (inner.startsWith('\r\n')) {
-    lead = '\r\n';
-    inner = inner.slice(2);
-  } else if (inner.startsWith('\n')) {
-    lead = '\n';
-    inner = inner.slice(1);
-  }
-  if (inner.endsWith('\r\n')) {
-    trail = '\r\n';
-    inner = inner.slice(0, -2);
-  } else if (inner.endsWith('\n')) {
-    trail = '\n';
-    inner = inner.slice(0, -1);
-  }
-  return { lead, inner, trail };
-}
-
-function hasAnyTrailingTag(text) {
-  return (
-    text.includes('<runtime_info>') ||
-    text.includes('</runtime_info>') ||
-    text.includes('<pull_request_linking>') ||
-    text.includes('</pull_request_linking>') ||
-    text.includes('<workspace_folders>') ||
-    text.includes('</workspace_folders>')
-  );
-}
-
-function skipWhitespaceIndex(text, start) {
-  let idx = start;
-  while (idx < text.length && /\s/.test(text[idx])) {
-    idx += 1;
-  }
-  return idx;
-}
-
-/**
- * Validates that `text.slice(start)` consists exclusively of:
- * - `<runtime_info>single-line content</runtime_info>`
- * - optional `<pull_request_linking>...</pull_request_linking>`
- * - optional `<workspace_folders>...</workspace_folders>`
- * - optional trailing whitespace.
- * Returns true if valid, false otherwise.
- */
-function isValidTrailingRuntimeBlock(text, start) {
-  const openRuntime = '<runtime_info>';
-  const closeRuntime = '</runtime_info>';
-  if (!text.startsWith(openRuntime, start)) return false;
-
-  const runtimeBodyStart = start + openRuntime.length;
-  const runtimeCloseIdx = text.indexOf(closeRuntime, runtimeBodyStart);
-  if (runtimeCloseIdx === -1) return false;
-
-  const runtimeBody = text.slice(runtimeBodyStart, runtimeCloseIdx);
-  if (/[\r\n]/.test(runtimeBody) || containsReservedTag(runtimeBody)) {
-    return false;
-  }
-
-  let cursor = skipWhitespaceIndex(text, runtimeCloseIdx + closeRuntime.length);
-  for (const tag of TRAILING_SECTION_TAGS) {
-    const openTag = `<${tag}>`;
-    const closeTag = `</${tag}>`;
-    if (text.startsWith(openTag, cursor)) {
-      const bodyStart = cursor + openTag.length;
-      const closeIdx = text.indexOf(closeTag, bodyStart);
-      if (closeIdx === -1) return false;
-      const body = text.slice(bodyStart, closeIdx);
-      if (containsReservedTag(body)) return false;
-      cursor = skipWhitespaceIndex(text, closeIdx + closeTag.length);
-    }
-  }
-
-  return cursor === text.length;
-}
-
-function splitTrailingRuntimeSuffix(text) {
-  if (!hasAnyTrailingTag(text)) {
-    return { body: text, suffix: '' };
-  }
-
-  const runtimeIdx = text.lastIndexOf('<runtime_info>');
-  if (runtimeIdx === -1 || !isValidTrailingRuntimeBlock(text, runtimeIdx)) {
-    throw new Error('Cannot safely isolate trailing T3 runtime metadata');
-  }
-
-  const bodyWithGap = text.slice(0, runtimeIdx);
-  if (hasAnyTrailingTag(bodyWithGap)) {
-    throw new Error('Ambiguous or duplicate T3 runtime metadata tags');
-  }
-
-  // Keep whitespace directly preceding `<runtime_info>` in suffix for exact round-trip.
-  const trimmedEnd = bodyWithGap.replace(/\s+$/, '').length;
-  return {
-    body: bodyWithGap.slice(0, trimmedEnd),
-    suffix: text.slice(trimmedEnd),
+// Match only T3's known sections. A new or malformed section remains ordinary input.
+async function promptText(text, translate) {
+  if (evidenceOnly(text)) return text;
+  const wrapper =
+    /^(<t3_code(_orchestration)?_instructions>[\s\S]*?<\/t3_code\2_instructions>\s*<user_request>)([\s\S]*)<\/user_request>([\s\S]*)$/.exec(
+      text
+    );
+  const runtimeText = async (value) => {
+    const runtime =
+      /<runtime_info>[^\r\n]*?<\/runtime_info>(?:\s*<pull_request_linking>[\s\S]*?<\/pull_request_linking>)?/.exec(
+        value
+      );
+    if (!runtime) return translate(value);
+    let end = runtime.index + runtime[0].length;
+    const rest = value.slice(end).trimStart();
+    const line = feedback.find((item) => rest.startsWith(item));
+    if (line) end = value.length - rest.length + line.length;
+    const workspace = /^\s*<workspace_folders>[\s\S]*?<\/workspace_folders>/.exec(value.slice(end));
+    if (workspace) end += workspace[0].length;
+    return (
+      (await translatePrompt(value.slice(0, runtime.index), translate)) +
+      value.slice(runtime.index, end) +
+      (await translatePrompt(value.slice(end), translate))
+    );
   };
-}
-
-/**
- * Splits a prompt text block into `{ prefix, userText, suffix }` such that
- * `prefix + userText + suffix === text`, ensuring T3-injected wrapper blocks
- * are never placed into `userText`.
- *
- * Throws if wrapper tags are malformed, unclosed, nested, duplicated, or
- * accompanied by unrecognized trailing content.
- */
-function splitT3PromptText(text) {
-  const leadingTag = LEADING_INSTRUCTION_TAGS.find((tag) => text.startsWith(`<${tag}>`));
-
-  if (leadingTag !== undefined) {
-    const openTag = `<${leadingTag}>`;
-    const closeTag = `</${leadingTag}>`;
-    const headerCloseIdx = text.indexOf(closeTag, openTag.length);
-    if (headerCloseIdx === -1) {
-      throw new Error(`Unclosed <${leadingTag}> wrapper`);
-    }
-
-    const afterHeader = skipWhitespaceIndex(text, headerCloseIdx + closeTag.length);
-    const openUserTag = '<user_request>';
-    const closeUserTag = '</user_request>';
-    if (!text.startsWith(openUserTag, afterHeader)) {
-      throw new Error(`Expected <user_request> after </${leadingTag}>`);
-    }
-
-    const innerStart = afterHeader + openUserTag.length;
-    const afterOpenUser = text.slice(innerStart);
-    const closeUserIdx = afterOpenUser.lastIndexOf(closeUserTag);
-    if (closeUserIdx === -1) {
-      throw new Error('Unclosed <user_request> wrapper');
-    }
-
-    const rawInner = afterOpenUser.slice(0, closeUserIdx);
-    const afterCloseUser = afterOpenUser.slice(closeUserIdx + closeUserTag.length);
-
-    let trailingSuffix = afterCloseUser;
-    if (afterCloseUser.trim().length > 0) {
-      const firstNonWs = skipWhitespaceIndex(afterCloseUser, 0);
-      if (!isValidTrailingRuntimeBlock(afterCloseUser, firstNonWs)) {
-        throw new Error('Unexpected trailing content after </user_request>');
-      }
-    }
-
-    // Some T3/ACP paths place `<runtime_info>` inside `</user_request>`.
-    let innerBody = rawInner;
-    let innerRuntimeSuffix = '';
-    if (hasAnyTrailingTag(rawInner)) {
-      if (afterCloseUser.trim().length > 0) {
-        throw new Error('Duplicate T3 runtime metadata inside and after <user_request>');
-      }
-      const splitInner = splitTrailingRuntimeSuffix(rawInner);
-      innerBody = splitInner.body;
-      innerRuntimeSuffix = splitInner.suffix;
-    }
-
-    if (containsReservedTag(innerBody)) {
-      throw new Error('Nested or ambiguous T3 wrapper tags inside <user_request>');
-    }
-
-    const { lead, inner, trail } = stripOuterSingleNewline(innerBody);
-    const prefix = text.slice(0, innerStart) + lead;
-    const suffix = trail + innerRuntimeSuffix + closeUserTag + trailingSuffix;
-    return { prefix, userText: inner, suffix };
-  }
-
-  if (
-    text.includes('<t3_code_instructions>') ||
-    text.includes('</t3_code_instructions>') ||
-    text.includes('<t3_code_orchestration_instructions>') ||
-    text.includes('</t3_code_orchestration_instructions>') ||
-    text.includes('<user_request>') ||
-    text.includes('</user_request>')
-  ) {
-    throw new Error('Unexpected or unanchored T3 wrapper tags in user prompt');
-  }
-
-  if (hasAnyTrailingTag(text)) {
-    const { body, suffix } = splitTrailingRuntimeSuffix(text);
-    if (containsReservedTag(body)) {
-      throw new Error('Ambiguous T3 wrapper tags in user prompt');
-    }
-    return { prefix: '', userText: body, suffix };
-  }
-
-  return { prefix: '', userText: text, suffix: '' };
+  const body = (value) => translatePrompt(value, runtimeText);
+  if (!wrapper) return body(text);
+  return wrapper[1] + (await body(wrapper[3])) + '</user_request>' + (await body(wrapper[4]));
 }
 
 function createMessageState() {
@@ -393,8 +182,9 @@ function resetStreamState(msgState) {
   msgState.streamCanReplayMerged = true;
 }
 
-function resetTurnState(msgState) {
+function resetTurnState(msgState, preserveFence = false) {
   resetStreamState(msgState);
+  if (!preserveFence) msgState.fence = '';
   msgState.cache.clear();
   msgState.mergedCache.clear();
   msgState.inFlight.clear();
@@ -417,6 +207,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     throw new TypeError('failureText must be a non-empty string');
   }
 
+  const forms = new Map();
   const sessions = new Map(); // sessionId | UNSCOPED_SESSION -> sessionState
   const pendingPrompts = new Map(); // rpcIdKey -> sessionId | UNSCOPED_SESSION
   const pendingReplays = new Map(); // rpcIdKey -> sessionId
@@ -536,6 +327,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
   function clearSessionTurn(sessionKey) {
     const session = lruGet(sessions, sessionKey);
     if (!session) return;
+    session.helper = false;
     resetTurnState(session.unnamed);
     session.messages.clear();
   }
@@ -606,6 +398,9 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     return sessionKey;
   }
 
+  // Show the parts that were translated. Never keep them as the translation.
+  const failed = (core, error) => ({ ok: false, text: error instanceof PartialDisplayError ? error.display : core });
+
   async function translateCoreIn(core, sessionId) {
     const result = await translate(core, 'in', { sessionId });
     if (typeof result !== 'string' || result.trim().length === 0) {
@@ -633,8 +428,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
           throw new Error('Translator returned an invalid output translation');
         }
         return { ok: true, text: result.trim() };
-      } catch {
-        return { ok: false, text: core };
+      } catch (error) {
+        return failed(core, error);
       }
     }
 
@@ -657,8 +452,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         lruSet(msgState.cache, core, translated, MAX_CACHE_ENTRIES_PER_MESSAGE);
       }
       return { ok: true, text: translated };
-    } catch {
-      return { ok: false, text: core };
+    } catch (error) {
+      return failed(core, error);
     } finally {
       if (msgState.inFlight.get(inFlightKey) === pending) {
         msgState.inFlight.delete(inFlightKey);
@@ -699,7 +494,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       if (msgState.epoch === startEpoch) {
         msgState.streamCanReplayMerged = false;
       }
-      return rawText;
+      return lead + res.text + trail;
     }
 
     const fullTranslated = lead + res.text + trail;
@@ -719,7 +514,38 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     return fullTranslated;
   }
 
+  async function showForm(msg) {
+    const p = msg.params;
+    const properties = p?.requestedSchema?.properties;
+    if (p?.mode !== 'form' || !isPlainObject(properties)) return;
+    const fields = [[p, 'message']];
+    const free = new Set();
+    const addLabel = (field) => {
+      if (field?.title !== 'Other') fields.push([field, 'title']);
+      fields.push([field, 'description']);
+    };
+    for (const [name, property] of Object.entries(properties)) {
+      if (!isPlainObject(property)) continue;
+      addLabel(property);
+      const choices = property.oneOf ?? property.items?.anyOf;
+      if (Array.isArray(choices)) choices.forEach(addLabel);
+      else if (property.type === 'string' && !property.enum && !('const' in property)) free.add(name);
+    }
+    const sessionId = readSessionId(p);
+    if (free.size && msg.id != null) lruSet(forms, msg.id, { free, sessionId }, MAX_PENDING_PROMPTS);
+    await displayFields(translate, fields, sessionId);
+  }
+
   async function input(msg) {
+    if (msg?.method === undefined && forms.has(msg?.id)) {
+      const { free, sessionId } = forms.get(msg.id);
+      forms.delete(msg.id);
+      const answer = msg.result?.content;
+      if (msg.result?.action === 'accept' && isPlainObject(answer))
+        for (const name of free)
+          if (Object.hasOwn(answer, name)) answer[name] = await translateAnswer(answer[name], translate, sessionId);
+      return msg;
+    }
     if (!isPlainObject(msg) || typeof msg.method !== 'string') {
       return msg;
     }
@@ -737,49 +563,28 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       return msg;
     }
 
-    if (!isPlainObject(msg.params) || !Array.isArray(msg.params.prompt)) {
-      throw new Error('Invalid session/prompt params: expected params.prompt array');
-    }
-
+    const prompt = msg.params?.prompt;
+    if (!Array.isArray(prompt)) return msg;
     const sessionId = readSessionId(msg.params);
     const sessionKey = sessionId ?? UNSCOPED_SESSION;
-
-    const prompt = msg.params.prompt;
-    const translatedTexts = new Array(prompt.length);
-
-    // Validate and translate all blocks before mutating the message in place.
-    for (let i = 0; i < prompt.length; i += 1) {
-      const block = prompt[i];
-      if (!isPlainObject(block) || typeof block.type !== 'string') {
-        throw new Error(`Unsupported prompt content block at index ${i}`);
-      }
-      if (block.type !== 'text') {
-        throw new Error(`Unsupported prompt content type: ${block.type}`);
-      }
-      if (typeof block.text !== 'string') {
-        throw new Error(`Invalid text prompt content block at index ${i}`);
+    const helper =
+      prompt.length === 1 &&
+      prompt[0]?.type === 'text' &&
+      typeof prompt[0].text === 'string' &&
+      prompt[0].text.startsWith(helperPrompt);
+    const changes = [];
+    if (!helper) {
+      for (const block of prompt) {
+        if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+        const text = await promptText(block.text, (core) => translateCoreIn(core, sessionId));
+        changes.push([block, text]);
       }
     }
-    const split = prompt.map((block) => splitT3PromptText(block.text));
-    for (let i = 0; i < prompt.length; i += 1) {
-      const block = prompt[i];
-      const { prefix, userText, suffix } = split[i];
-      if (userText.trim().length === 0) {
-        translatedTexts[i] = block.text;
-        continue;
-      }
-
-      const { lead, core, trail } = splitWhitespace(userText);
-      const translatedCore = await translateCoreIn(core, sessionId);
-      translatedTexts[i] = prefix + lead + translatedCore + trail + suffix;
-    }
-
-    for (let i = 0; i < prompt.length; i += 1) {
-      prompt[i].text = translatedTexts[i];
-    }
+    for (const [block, text] of changes) block.text = text;
 
     // A new prompt starts a new turn for this session.
     const session = getSession(sessionKey);
+    session.helper = helper;
     resetTurnState(session.unnamed);
     session.messages.clear();
     recordPendingPrompt(msg.id, sessionKey);
@@ -805,6 +610,24 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       return msg;
     }
 
+    if (passthrough(msg)) return msg;
+    if (msg.method === 'session/request_permission') {
+      const { toolCall, options } = msg.params ?? {};
+      if (
+        typeof toolCall?.toolCallId === 'string' &&
+        toolCall.toolCallId.startsWith('interaction_') &&
+        Array.isArray(options)
+      ) {
+        const fields = [[toolCall, 'title']];
+        for (const option of options) if (option?.name !== 'Other') fields.push([option, 'name']);
+        await displayFields(translate, fields, readSessionId(msg.params));
+      }
+      return msg;
+    }
+    if (msg.method === 'elicitation/create') {
+      await showForm(msg);
+      return msg;
+    }
     if (msg.method !== 'session/update') {
       return msg;
     }
@@ -818,6 +641,17 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     const update = msg.params.update;
     const kind = update.sessionUpdate;
 
+    if (kind === 'plan' || kind === 'plan_update') {
+      const entries = kind === 'plan_update' ? update.plan?.entries : update.entries;
+      if (Array.isArray(entries))
+        await displayFields(
+          translate,
+          entries.map((entry) => [entry, 'content']),
+          sessionId
+        );
+      return msg;
+    }
+
     if (kind === 'compaction_update' || kind === 'compaction_summary_chunk') {
       await handleCompactionUpdate(sessionId, update, replay);
       return msg;
@@ -826,7 +660,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     if (TURN_BOUNDARY_UPDATES.has(kind) || (kind === 'state_update' && update.state === 'idle')) {
       const session = lruGet(sessions, sessionKey);
       if (session) {
-        resetTurnState(session.unnamed);
+        resetTurnState(session.unnamed, kind !== 'state_update');
         if (kind === 'state_update' && update.state === 'idle') {
           session.messages.clear();
         }
@@ -853,7 +687,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         return msg;
       }
 
-      if (useCache && typeof content.text === 'string') {
+      if (!msgState.fence && useCache && typeof content.text === 'string') {
         const mergedHit = lruGet(msgState.mergedCache, content.text);
         if (mergedHit !== undefined) {
           content.text = mergedHit;
@@ -861,11 +695,9 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         }
       }
 
-      content.text = await translateOutputTextBlock(msgState, content.text, {
-        isChunk: true,
-        sessionId,
-        replay,
-      });
+      content.text = await renderChunk(msgState, content.text, (text) =>
+        translateOutputTextBlock(msgState, text, { isChunk: true, sessionId, replay })
+      );
       return msg;
     }
 
@@ -907,18 +739,26 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
 
     for (let i = 0; i < update.content.length; i += 1) {
       const block = update.content[i];
-      if (!isPlainObject(block) || block.type !== 'text') {
+      if (!isPlainObject(block) || block.type !== 'text' || monitorRecord(block.text)) {
         continue;
       }
-      block.text = await translateOutputTextBlock(msgState, block.text, {
-        isChunk: false,
-        sessionId,
-        replay,
-      });
+      block.text = await renderChunk(msgState, block.text, (text) =>
+        translateOutputTextBlock(msgState, text, { isChunk: false, sessionId, replay })
+      );
     }
 
     return msg;
   }
 
-  return { input, output };
+  function passthrough(msg) {
+    const update = msg.params?.update;
+    return (
+      sessions.get(readSessionId(msg.params) ?? UNSCOPED_SESSION)?.helper === true ||
+      (update?.sessionUpdate === 'agent_message_chunk' &&
+        update.content?.type === 'text' &&
+        monitorRecord(update.content.text))
+    );
+  }
+
+  return { input, output, passthrough };
 }

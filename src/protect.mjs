@@ -19,26 +19,32 @@ const literals = new RegExp(
     '\\ufffc+',
     // A line-start fence. As in Markdown, an unclosed one runs to the end.
     '^[ \\t>]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)?(?<fence>`{3,}(?=[^`\\n]*$)|~{3,})[^\\n]*(?:\\n[\\s\\S]*?)??(?:\\n[ \\t>]*\\k<fence>[`~]*[ \\t]*(?=\\r?\\n|(?![\\s\\S]))|(?![\\s\\S]))',
-    '```[^\\n]*\\n[\\s\\S]*?\\n[ \\t]*```(?=[ \\t]*(?:\\r?\\n|(?![\\s\\S])))',
+    '(?<!`)```[^\\n]*\\n[\\s\\S]*?\\n[ \\t]*```(?=[ \\t]*(?:\\r?\\n|(?![\\s\\S])))',
     // Text that already contains this wrapper's own brackets.
     '⟦[^⟦⟧\\n]*⟧|[⟦⟧]',
     'data:[\\w.+-]+\\/[\\w.+-]+(?:;[\\w=.+-]+)*,[^\\s"\'`<>()]*',
-    '(?<tick>`+)(?!`)(?:[^`\\n]|(?!\\k<tick>(?!`))`+)+\\k<tick>(?!`)',
+    '(?<!`)(?<tick>`+)(?!`)(?:[^`\\n]|(?!\\k<tick>(?!`))`+)+\\k<tick>(?!`)',
     '<!--[\\s\\S]*?-->',
     // Markdown and T3 markers whose exact English spelling has a meaning.
     '\\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]|\\[assistant-quote-\\d+\\]|^ {0,3}`?★ Insight[ \\t]+─{3,}`?[ \\t]*$',
-    '\\$\\$[^$]+\\$\\$|\\$(?=[^$\\n]*[\\\\^_{])[^\\s$][^$\\n]*\\$(?!\\d)|\\\\\\([^\\n]+?\\\\\\)|\\\\\\[[\\s\\S]+?\\\\\\]',
+    String.raw`\[[A-Z][^\[\]:;\n]{0,39}: [^\[\];\n]*; ref=[\w-]{1,128}\]`,
+    String.raw`^:::question_for_user(?:\{[^{}\n]*\})?[ \t]*$|^:::[ \t]*$`,
+    String.raw`\[\^[^\s\[\]]+\]:?`,
+    // Neither two prices nor two shell variables enclose math.
+    String.raw`\$\$[^$]+\$\$|(?<![\\$])\$(?:(?!\s)(?:[^$\n\\㐀-鿿]|\\.)+(?<!\s)|[ \t](?:[^$\n\\㐀-鿿]|\\.)+[ \t])\$(?![\w$])|\\\([^\n]+?\\\)|\\\[[\s\S]+?\\\]`,
+    String.raw`(?<![\w.\-/])(?:[\w-]+\/[\w.-]+)?#\d+\b`,
     '[$@][a-zA-Z](?:[\\w./-]*[\\w/])?',
     // Any Markdown link destination, including custom schemes and spaces.
     '(?<=\\]\\()(?:<[^<>\\n]+>|(?:[^()\\n]|\\([^()\\n]*\\))+)(?=\\))',
-    '\\b[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/' + span('\\]'),
+    '(?<![\\w+.-])[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/' + span('\\]'),
     '(?:[a-zA-Z]:\\\\|(?:^|(?<=[\\s(:*' + cjk + ']))(?:\\.{1,2}\\/|~\\/|\\/)|(?<=[\\u3400-\\u9fff])\\/(?=\\w[\\w.-]*\\/))' + span(''),
-    '<\\/?[A-Za-z][\\w:.-]*(?:[ \\t]+[\\w:@.-]+(?:=(?:"[^"<>\\n]*"|\'[^\'<>\\n]*\'|[^\\s"\'<>]+))?)*[ \\t]*\\/?>',
-    '[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)*\\.[a-zA-Z]{2,}',
+    String.raw`<\/?[A-Za-z][\w:.-]*(?:\s+[\w:@.-]+(?:\s*=\s*(?:"[^"<]*"|'[^'<]*'|[^\s"'<>]+))?)*\s*\/?>`,
+    '(?<![\\w.+-])[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)*\\.[a-zA-Z]{2,}',
     '(?<!\\w)--[a-zA-Z][\\w-]*',
     // Commit hashes. Digits and letters are both required.
     '(?<![\\w-])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,64}(?![\\w-])',
     '(?<!\\w)[a-zA-Z0-9]\\w*(?:[.:/-]+\\w+)+(?!\\w)|(?<!\\w)[a-zA-Z0-9]*_\\w+(?!\\w)',
+    String.raw`(?<syntax>!?\[|\]|:(?=:?\w)|^(?: {4}|\t| {1,3}(?=\[)))`,
   ].join('|'),
   'gm'
 );
@@ -52,23 +58,138 @@ export const withoutKeys = (value) => value.replace(marker, ' ');
 const readable =
   /^(?:\d[\d,]*(?:\.\d+)?(?:[:/–-]\d[\d,]*(?:\.\d+)?)*(?:-?[a-zA-Z]{1,12})?|[A-Z]?[a-z]+(?:-[a-z]+){1,2}|and\/or|read\/write|input\/output|yes\/no|true\/false|e\.g|i\.e|a\.m|p\.m|U\.S)$/;
 
+// Index paired constructs once. A missing closing tag or a run of unmatched
+// brackets must not cause a new search to the end for each opener.
+const labelId = (s) => s.trim().replace(/\s+/g, ' ').toUpperCase();
+const directive = /(?<!:):{1,2}(?:codex-file-citation|codex-followup|artifact-template)(?:\[([^\[\]\n]*)\])?\{(?:[^{}"'\n]|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')*\}/g;
+const reference = /!?\[([^\[\]\r\n]*)\](?:\[([^\[\]\r\n]*)\]|\((?:[^()\n]|\([^()\n]*\))*\))?/g;
+const definition = /^ {0,3}\[([^\[\]^\r\n]+)\]:[ \t]*(?:<[^<>\r\n]*>|[^\s<>]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$/gm;
+
+function syntax(text) {
+  const spans = new Map();
+  const mark = (at, length, expanded) => spans.set(at, { length, expanded });
+  const pair = (match, label, expanded) => {
+    const open = match[0].indexOf('[') + 1;
+    mark(match.index, open);
+    mark(match.index + open + label.length, match[0].length - open - label.length, expanded);
+  };
+  for (const match of text.matchAll(directive)) {
+    if (match[1]) pair(match, match[1]);
+    else mark(match.index, match[0].length);
+  }
+  const ids = new Set();
+  for (const match of text.matchAll(definition)) {
+    ids.add(labelId(match[1]));
+    mark(match.index, match[0].length);
+  }
+  for (const match of text.matchAll(reference)) {
+    const [whole, label, id] = match;
+    if (spans.has(match.index) || spans.has(match.index + whole.indexOf(']')) || label.startsWith('^')) continue;
+    if (whole.endsWith(')')) {
+      if (whole.startsWith('!')) pair(match, label);
+    } else if (id) pair(match, label);
+    // A translated shortcut needs an explicit, original identifier.
+    else if (ids.has(labelId(label))) pair(match, label, '][' + label + ']');
+  }
+  const tags = new Map();
+  for (const match of text.matchAll(/<(\/?)(pre|code)(?=[\s>])(?:[^<>"']|"[^"<]*"|'[^'<]*')*>/gi)) {
+    const name = match[2].toLowerCase();
+    if (!match[1]) tags.set(name, match.index);
+    else if (tags.has(name)) {
+      const start = tags.get(name);
+      mark(start, match.index + match[0].length - start);
+      tags.delete(name);
+    }
+  }
+  let blank = false;
+  let list = false;
+  let indented = false;
+  for (const { 0: line, index } of text.matchAll(/(?:^|(?<=\n))[^\r\n]*/g)) {
+    if (!line.trim()) {
+      blank = true;
+      continue;
+    }
+    if (!/^\s/.test(line)) list = false;
+    if (/^\s*(?:[-*+]|\d+[.)])[ \t]/.test(line)) list = true;
+    // Indented Chinese prose in a message is not code.
+    indented = !list && (blank || indented) && /^(?: {4}|\t)[ \t]*(?![ \t\p{Script=Han}])/u.test(line);
+    if (indented) mark(index, line.length);
+    blank = false;
+  }
+  return spans;
+}
+
+// Closed code blocks, as Markdown pairs their delimiters.
+export function fences(text) {
+  const ranges = [];
+  let open = null;
+  for (const match of text.matchAll(/^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})([^\n]*)/gm)) {
+    const [line, marker, info] = match;
+    if (!open) {
+      if (marker.startsWith('~') || !info.includes('`')) open = { start: match.index, marker };
+    } else if (marker.startsWith(open.marker) && !info.trim()) {
+      ranges.push({ start: open.start, end: match.index + line.length });
+      open = null;
+    }
+  }
+  return ranges;
+}
+
+const listPrefix = /^[ \t]*(?:>[ \t]*)*(?:(\d+)[.)．）、]|[-*+])[ \t]+(?:\[[ xX✓✔]\][ \t]+)?/;
+const delimiter = /^\s*(?:\|\s*)?:?-+:?\s*(?:\|\s*:?-+:?\s*)*(?:\|\s*)?$/;
+const pipes = (line) => line.match(/(?<!\\)\|/g)?.length ?? 0;
+
+// Repair only syntax with a corresponding source line. Punctuation in prose
+// (including colons in table cells) belongs to the translation.
+function repairLines(source, value) {
+  const lines = source.split('\n');
+  const result = value.split('\n');
+  if (lines.length !== result.length) return value;
+  const table = lines.some((line) => line.includes('|') && delimiter.test(line));
+  return result.map((line, i) => {
+    const from = lines[i];
+    const prefix = listPrefix.exec(from);
+    if (prefix) {
+      const next = listPrefix.exec(line);
+      if (next && !!next[1] === !!prefix[1]) return prefix[0] + line.slice(next[0].length);
+    }
+    if (table || /^\s*\|/.test(from)) {
+      const fixed = line.replaceAll('｜', '|');
+      if (pipes(from) && pipes(from) === pipes(fixed)) {
+        if (delimiter.test(from) && delimiter.test(fixed.replaceAll('：', ':'))) return from;
+        return fixed;
+      }
+    }
+    return line;
+  }).join('\n');
+}
+
 export function protect(text) {
   const tag = randomBytes(5).toString('hex');
   const originals = [];
   const covered = text.replace(credentials, (value) => '￼'.repeat(value.length));
-  const masked = covered.replace(literals, (match, ...args) => {
-    const offset = args.at(-3);
-    const literal = text.slice(offset, offset + match.length);
-    if (readable.test(match)) return match;
+  const spans = syntax(covered);
+  const parts = [];
+  let at = 0;
+  literals.lastIndex = 0;
+  for (let match; (match = literals.exec(covered)); ) {
+    const offset = match.index;
+    const span = match.groups.fence ? null : spans.get(offset);
+    if (span) literals.lastIndex = offset + span.length;
+    else if (match.groups.syntax || readable.test(match[0])) continue;
+    const literal = text.slice(offset, literals.lastIndex);
     const key = '⟦' + tag + '_' + originals.length + '⟧';
+    parts.push(text.slice(at, offset), key);
+    at = literals.lastIndex;
     originals.push({
       key,
       literal,
-      block: /[\r\n]/.test(literal),
+      expanded: span?.expanded,
+      block: /[\r\n]/.test(literal) || /^:::|^(?: {4}|\t)/.test(literal),
       link: covered.slice(offset - 2, offset) === '](',
     });
-    return key;
-  });
+  }
+  const masked = parts.join('') + text.slice(at);
   const entries = new Map(originals.map((entry) => [entry.key, entry]));
 
   // On replay the current call has fresh random keys. Bind by the saved source
@@ -76,7 +197,10 @@ export function protect(text) {
   function restore(value, { reference = masked } = {}) {
     const keys = keysOf(reference);
     if (keys.length !== originals.length) throw new Error('placeholder mismatch');
-    const bound = new Map(keys.map((key, i) => [key, originals[i].literal]));
+    const bound = new Map(keys.map((key, i) => {
+      const { literal, expanded } = originals[i];
+      return [key, value !== reference && expanded ? expanded : literal];
+    }));
     checkKeys(reference, value);
     return value.replace(marker, (key) => bound.get(key));
   }
@@ -98,7 +222,8 @@ export function protect(text) {
         entries.get(key)?.link ? '](' + key + ')' : whole
       );
     // Blank lines separate units, so a unit cannot gain one of its own.
-    return /\n[ \t]*\r?\n/.test(source) ? text : text.replace(/\n[ \t]*(?:\r?\n[ \t]*)+/g, '\n');
+    const joined = /\n[ \t]*\r?\n/.test(source) ? text : text.replace(/\n[ \t]*(?:\r?\n[ \t]*)+/g, '\n');
+    return repairLines(source, joined);
   }
 
   // A link destination or code block in the wrong place would break rendering.

@@ -522,3 +522,99 @@ test('citation metadata and JSON whitespace outside translated strings stay byte
   const translate = model((s) => s.replace('检查', 'Inspect'));
   assert.equal(await translate(source, 'in'), source.replace('检查', 'Inspect'));
 });
+
+// Change every visible word, including names and attributes if they leak.
+function rendering(change = (s) => s) {
+  const calls = [];
+  const translate = model((source) => {
+    calls.push(source);
+    return change(source.replace(/⟦[^⟧]+⟧|[a-zA-Z]+/g, (word) => word.startsWith('⟦') ? word : '译'));
+  });
+  return async (source, expected, hidden) => {
+    assert.equal(await translate(source, 'out'), expected);
+    assert.equal(calls.length, 1);
+    if (hidden) assert.doesNotMatch(calls[0], hidden);
+  };
+}
+
+test('Codex directives keep machine attributes and expose the visible label', async () => {
+  const file = ':codex-file-citation{path="/tmp/Source file" line_range_start=42}';
+  const next = ':codex-followup[Continue]{prompt="Inspect {details} and retry"}';
+  const artifact = '::artifact-template{artifact_kind="document" display_name="Brief" gallery_kind="document" skill_directory="/tmp/skills" skill_name="artifact-template-report"}';
+  await rendering()(`Check ${file} ${next}\n${artifact}\n:other[Answer]{name="Example"}`,
+    `译 ${file} ${next.replace('Continue', '译')}\n${artifact}\n:译[译]{译="译"}`, /codex|prompt|Source|artifact|Inspect/);
+});
+
+test('T3 questions retain both delimiter lines while their body and lookalikes translate', async () => {
+  const open = ':::question_for_user{kind="choice"}';
+  await rendering()(':::ordinary\nExplain\n' + open + '\nWhich option?\n- First\n:::',
+    ':::译\n译\n' + open + '\n译 译?\n- 译\n:::', /question_for_user|choice/);
+});
+
+test('links, images, shortcuts and footnotes keep the exact definition identities', async () => {
+  const defs = '[Guide]: <https://example.invalid/a b> "Title"\n[ref]: relative.png\n[^note]: Details';
+  const source = '[Read][ref] ![View][ref] [Guide][] ![guide] [Alone] [^note]\n\n' + defs;
+  await rendering()(source, '[译][ref] ![译][ref] [译][Guide] ![译][guide] [译] [^note]\n\n' +
+    defs.replace('Details', '译'), /Title|relative|note|ref/);
+  const guard = protect(source);
+  assert.equal(guard.restore(guard.masked), source);
+  await rendering()('See [Guide]\n\n[Guide]: file', '译 [译][Guide]\n\n[Guide]: file');
+});
+
+test('a reduced price stated the Chinese way keeps its number', async () => {
+  let requests = 0;
+  const translate = model((text) => {
+    requests++;
+    return text.includes('20%') ? '现在打 8 折。' : text.includes('15%') ? '现在打 85 折。' : text.includes('25%') ? '现在打七五折。' : '现在打 6 折。';
+  });
+  assert.equal(await translate('It is now 20% off.', 'out'), '现在打 8 折。');
+  assert.equal(await translate('There is a 15% discount now.', 'out'), '现在打 85 折。');
+  assert.equal(await translate('Take 25% off the price.', 'out'), '现在打七五折。');
+  assert.equal(requests, 3);
+  await translate('It is now 30% off today.', 'out');
+  assert.ok(requests > 4, 'a wrong discount is checked again');
+});
+
+test('indented Chinese prose is translated and indented code stays', () => {
+  const guard = protect('改成这样：\n\n    请先检查\n\n然后：\n\n    npm test');
+  assert.deepEqual(guard.originals.map((entry) => entry.literal), ['    npm test']);
+});
+
+test('image punctuation, destinations and multiline HTML tags survive', async () => {
+  const tag = '<span\n class="Example"\n title="Details > Example">';
+  await rendering((s) => s.replaceAll('!', '！'))('Look! ![Preview](img(large).png) ![](empty.png) ' + tag + 'Description</span>',
+    '译！ ![译](img(large).png) ![](empty.png) ' + tag + '译</span>', /Example|Details|img|span/);
+});
+
+test('task states, ordered numbers, table pipes and alignment are repaired before validation', async () => {
+  const source = '- [x] Done\n- [ ] Pending\n23. Next\n24) Last\n\n| Name | State |\n| :--- | ---: |\n| Status: ready | Yes |\n\nNote: Today';
+  const expected = '- [x] 译\n- [ ] 译\n23. 译\n24) 译\n\n| 译 | 译 |\n| :--- | ---: |\n| 译： 译 | 译 |\n\n译： 译';
+  await rendering((s) => s.replace('[译]', '[ ]').replace('- [ ] 译\n- [ ]', '- [ ] 译\n- [x]')
+    .replace(/\d+[.)]/g, '1.').replaceAll('|', '｜').replaceAll(':', '：').replaceAll('---', '--'))(source, expected);
+});
+
+test('inline math, indented code and code elements leave prices and list prose readable', async () => {
+  const math = '$x$ and $E = mc^2$, $2 + y$, $ z $';
+  const code = '<pre class="source">Keep\nthis</pre> <code>Other</code>';
+  const sample = '    echo Keep\n    echo Other';
+  await rendering()(`Use ${math}. Pay $5 and $10.\n\n${sample}\n\n${code}\n\n- List\n\n    Continue here`,
+    `译 ${math.replace('and', '译')}. 译 $5 译 $10.\n\n${sample}\n\n${code}\n\n- 译\n\n    译 译`, /echo|Keep|Other|mc/);
+});
+
+test('issue and pull references keep their spelling while hashtags remain readable', async () => {
+  await rendering((s) => s.replaceAll('#', '＃'))('See #7 and my-org/my.repo#42. Ask #Support',
+    '译 #7 译 my-org/my.repo#42. 译 ＃译', /org|repo|42\./);
+});
+
+test('literal scans stay bounded on 200,000 characters per syntax family', () => {
+  for (const pattern of [
+    '[Terminal: ', ':codex-followup[A]{prompt="', ':::question_for_user{', '[Guide][', '[^footnote',
+    '![alt](', '<span attr=', 'a'.repeat(500), 'a-', '|:---', '$5 and ', '<pre>', '<code title="', '\n    line\n', 'org/repo#',
+  ]) {
+    const text = pattern.repeat(Math.ceil(200000 / pattern.length)).slice(0, 200000);
+    const start = performance.now();
+    const guard = protect(text);
+    assert.ok(performance.now() - start < 1000, pattern);
+    assert.equal(guard.restore(guard.masked), text);
+  }
+});

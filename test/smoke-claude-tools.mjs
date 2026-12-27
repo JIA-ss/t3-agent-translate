@@ -42,7 +42,7 @@ const question = {
     { label: 'Move to Postgres', description: 'Needs a migration.' },
   ],
 };
-const seen = [];
+const seen = [], translations = [];
 let stalled = 0;
 function reply(body) {
   const all = JSON.stringify(body.messages);
@@ -120,7 +120,8 @@ const api = await loopback({
   }),
   handle: (url, body, res) => {
     if (url === '/v1/chat/completions') {
-      const last = body.messages.at(-1).content.replace(/^All earlier messages[^\n]*\n/, '');
+      translations.push(body.messages);
+      const last = body.messages.at(-1).content.replace(/^Translate into [^\n]*\n/, '');
       if (last.includes('慢速')) return void stalled++;
       const parts = last.split('\n\n').map((part) => dict.get(part));
       if (parts.includes(undefined)) {
@@ -168,10 +169,11 @@ try {
   });
   await api.receive((e) => e.type === 'control_response' && e.response.request_id === 'init');
 
-  for (const [answer, expected] of [
+  const answers = [
     ['保留 SQLite', 'Keep SQLite'],
     ['两个都要，先迁移', 'Both, migrate first.'],
-  ]) {
+  ];
+  for (const [answer, expected] of answers) {
     ask('问我一个问题');
     const request = await permission('AskUserQuestion');
     const shown = request.request.input.questions[0];
@@ -248,6 +250,13 @@ try {
   ask('继续');
   assert.equal((await api.receive(done)).result, '仍然在线。');
   assert.ok(!seen.some((messages) => /\p{Script=Han}/u.test(messages)), 'the model received Chinese');
+  const history = translations.at(-1).slice(1, -1)
+    .flatMap((m) => m.content.replace(/^Translate into [^\n]*\n/, '').split('\n\n'));
+  const count = (value) => history.filter((line) => line === value).length;
+  for (const value of [question.question, ...question.options.map((o) => o.label)])
+    assert.equal(count(value), answers.length, value);
+  for (const value of ['两个都要，先迁移', 'Check the config first.']) assert.equal(count(value), 1, value);
+  assert.doesNotMatch(JSON.stringify(history), /慢速翻译|All three files are valid|三个文件都有效/);
   console.log('Interrupt withdrew a prompt during translation. The session continued.');
 } catch (error) {
   console.error('Only local diagnostics:', {

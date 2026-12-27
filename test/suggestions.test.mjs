@@ -151,3 +151,29 @@ test('an optional composer draft can mention an operation without triggering a w
   assert.equal((await (await a.rewriteInput(sample())).message).result.text, draft);
   a.close();
 });
+
+test('Codex discards T3 notices before translating suggestions, leaving ordinary suggestions eligible', async () => {
+  const { createCodex } = await import('../src/codex.mjs');
+  const calls = [];
+  const adapter = createCodex({
+    translate: async (text) => {
+      calls.push(text);
+      return '译文';
+    },
+  });
+  for (const text of [
+    ' ... ',
+    'Delegated task "test" completed',
+    'Update on pull request #42 (open)',
+    'update on pull request #42: closed',
+    'Update on pull request #9, merged',
+    'Ultrathink: [User attached one or more files without additional text. Respond using the attached files.]',
+  ]) {
+    await adapter.input(sample());
+    assert.equal((await adapter.output({ id: 7, result: { text } })).result.text, '');
+  }
+  const text = 'Update on pull request #42 please';
+  await adapter.input(sample());
+  assert.equal((await adapter.output({ id: 7, result: { text } })).result.text, '译文');
+  assert.deepEqual(calls, [text]);
+});

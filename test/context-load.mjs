@@ -17,6 +17,8 @@ let processed = 0,
   compactions = 0,
   reopens = 0,
   peak = 0;
+const source = (m) => m.content.slice(m.content.indexOf('\n') + 1);
+const size = ([request, answer]) => source(request).length + answer.content.length + 8;
 function open() {
   return makeTranslator({ ...settings, provider: 'codex' }, async (_, opts) => {
     const { messages, max_tokens } = JSON.parse(opts.body);
@@ -28,18 +30,18 @@ function open() {
     const here = other === 'Pear' ? 'Cedar' : 'Pear';
     const history = messages.slice(1, -1);
     const raw = JSON.stringify(messages);
-    assert.ok(!raw.includes(other) && !raw.includes('sensitiveFn') && !raw.includes('TRANSLATED'));
-    const length = history.reduce((total, x) => total + x.content.length + 8, 0);
+    assert.ok(!raw.includes(other) && !raw.includes('sensitiveFn'));
+    let length = 0;
+    for (let i = 0; i < history.length; i += 2) length += size(history.slice(i, i + 2));
     peak = Math.max(peak, length);
     assert.ok(length < maxChars);
     const prev = prior.get(here);
     if (prev && history.length < prev.length) {
       compactions++;
       assert.ok(history.some((m) => m.content.includes('术语指的是')));
-      assert.deepEqual(history.at(-1), prev.at(-1));
+      assert.deepEqual(history.slice(-2), prev.slice(-2));
     } else if (prev) assert.deepEqual(history, prev);
     const inbound = latest.includes('Translate into English');
-    prior.set(here, [...history, { role: inbound ? 'user' : 'assistant', content: body }]);
     processed++;
     const markers = body.match(/⟦[^⟧]*⟧/g) ?? [];
     const content = [
@@ -47,6 +49,7 @@ function open() {
       ...markers,
       ...(body.replace(/⟦[^⟧]*⟧/g, ' ').match(/\d+/g) ?? []),
     ].join(' ');
+    prior.set(here, [...messages.slice(1), { role: 'assistant', content }]);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
 }
@@ -95,6 +98,8 @@ let requests = 0,
   generated = 0,
   activeSummary = '',
   expected = '';
+const exchanges = [];
+let summarized;
 function followOpen() {
   return makeTranslator({ ...follow, provider: 'codex' }, async (_, opts) => {
     const { messages, max_tokens } = JSON.parse(opts.body);
@@ -102,7 +107,10 @@ function followOpen() {
       return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'MATCH' } }] });
     if (max_tokens) {
       const data = JSON.parse(messages.at(-1).content);
-      assert.equal(data.conversation.length, 200);
+      assert.deepEqual(data.conversation, summarized.map(([request]) => [
+        request.content.startsWith('Translate into English') ? 'user' : 'assistant',
+        source(request).replace(/⟦[^⟧]*⟧/gu, '[literal]'),
+      ]));
       assert.equal(data.previous, activeSummary);
       assert.doesNotMatch(JSON.stringify(data), /TRANSLATED|sensitiveFn/);
       generated++;
@@ -113,13 +121,14 @@ function followOpen() {
     const context = messages.slice(1, -1);
     const inbound = messages.at(-1).content.includes('Translate into English');
     if (expected) assert.ok(context[0].content.endsWith(expected));
-    assert.ok(context.length <= 200);
+    assert.deepEqual(context.slice(expected ? 1 : 0), exchanges.flat());
     const markers = messages.at(-1).content.match(/⟦[^⟧]*⟧/g) ?? [];
     const content = [
       inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
       ...markers,
       ...(messages.at(-1).content.replace(/⟦[^⟧]*⟧/g, ' ').match(/\d+/g) ?? []),
     ].join(' ');
+    exchanges.push([messages.at(-1), { role: 'assistant', content }]);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
 }
@@ -127,6 +136,14 @@ translate = followOpen();
 try {
   for (let i = 0; i < 1000; i++) {
     if (i > 0 && i % 100 === 0) {
+      let remaining = follow.context.maxChars / 4;
+      let keep = 0;
+      for (const pair of exchanges.toReversed()) {
+        if ((remaining -= size(pair)) < 0) break;
+        keep++;
+      }
+      assert.ok(keep > 0 && keep < exchanges.length);
+      summarized = exchanges.splice(0, exchanges.length - keep);
       const eventId = 'test-' + i;
       expected = 'Reference ' + String.fromCharCode(65 + i / 100);
       const summary = i % 200 === 0 ? undefined : expected;

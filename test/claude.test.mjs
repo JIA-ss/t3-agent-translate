@@ -724,7 +724,7 @@ describe('session history isolation and context-aware deduplication', () => {
     ]);
   });
 
-  it('passes sessionId: undefined for subagent messages without invalidating main session', async () => {
+  it('scopes subagent messages by session and parent tool without invalidating main session', async () => {
     const { translate, calls } = makeRecorder((text, dir) => `${dir.toUpperCase()}:${text}`);
     const adapter = createClaude({ translate, failureText: '[ERR]' });
 
@@ -741,7 +741,7 @@ describe('session history isolation and context-aware deduplication', () => {
     });
 
     assert.deepEqual(calls, [
-      { text: 'Subagent note.', direction: 'out', meta: { sessionId: undefined } },
+      { text: 'Subagent note.', direction: 'out', meta: { sessionId: 'sess_sub/toolu_sub_1' } },
       { text: '主线程继续', direction: 'in', meta: { sessionId: 'sess_main' } },
     ]);
   });
@@ -948,11 +948,12 @@ describe('Claude output routing', () => {
       const adapter = createClaude({ translate });
       const thinking = (value) => ({ type: 'thinking', thinking: value, signature: 'sig' });
       const tool = { type: 'tool_use', id: 'call', name: 'Read' };
-      const send = (id, content) => adapter.output({ type: 'assistant', message: { id, model, content } });
+      const send = (id, content) =>
+        adapter.output({ type: 'assistant', session_id: 'main', message: { id, model, content } });
       await send('previous', [thinking('Private')]);
       const msg = await send('current', [thinking('Hidden'), thinking('Checking'), tool, thinking('Separate')]);
       assert.deepEqual(msg.message.content, [thinking('Hidden'), thinking(visible ? '检查中' : 'Checking'), tool, thinking('Separate')]);
-      assert.deepEqual(calls.map((c) => c.text), visible ? ['Checking'] : []);
+      assert.deepEqual(calls, visible ? [{ text: 'Checking', direction: 'out', meta: { sessionId: 'main' } }] : []);
     }
   });
 

@@ -1,3 +1,6 @@
+import { evidence } from './envelope.mjs';
+import { fences } from './protect.mjs';
+
 // A T3 message can start with a note about who sent it. That is T3's own
 // statement, so it stays exactly as written. A note with a Chinese title is
 // ordinary text: its wording must still reach the model in its language.
@@ -62,4 +65,46 @@ export async function deliverCompletions(text, marker, translate) {
     out += value + tail;
   }
   return out;
+}
+
+// T3 can carry several steers into one user turn, separated by blank lines.
+const quoted = /"(?:[^"\r\n\\]|\\.)*"/.source;
+const sender = [
+  `the agent in T3 thread ${quoted}(?: on linked environment ${quoted})? sent this message, not the user\\.`,
+  `scheduled task ${quoted} sent this prompt, not the user typing in this chat\\.`,
+  /this message came through T3 Code's tools, not from the user typing in this chat\./.source,
+].join('|');
+
+const records = new RegExp(
+  /(?:^|(?<=\n\r?\n))/.source +
+    '(?:' +
+    [
+      String.raw`\[T3 Code: (?:${sender})\](?:\r?\n\r?\n|\s*$)(?:Act as the [a-z]+ sub-agent for this task\.\r?\n\r?\n)?`,
+      /User message:\r?\n/.source,
+    ].join('|') +
+    ')',
+  'g'
+);
+
+export async function translatePrompt(text, translate) {
+  async function prose(value) {
+    const core = value.trim();
+    if (!core) return value;
+    const start = value.indexOf(core);
+    return value.slice(0, start) + (await translate(core)) + value.slice(start + core.length);
+  }
+  let out = '';
+  let start = 0;
+  // The same words inside a code block or a piece of evidence mean nothing.
+  const held = [...evidence(text), ...fences(text)].sort((a, b) => a.start - b.start);
+  let next = 0;
+  let end = 0;
+  for (const match of text.matchAll(records)) {
+    while (held[next]?.start <= match.index) end = Math.max(end, held[next++].end);
+    // A note with a Chinese title is translated like any other text.
+    if (match.index < end || /\p{Script=Han}/u.test(match[0])) continue;
+    out += (await prose(text.slice(start, match.index))) + match[0];
+    start = match.index + match[0].length;
+  }
+  return out + (await prose(text.slice(start)));
 }

@@ -5,6 +5,10 @@ const send = (m) => process.stdout.write(JSON.stringify(m) + '\n');
 if (process.env.T3_TRANSLATE_API_KEY || process.env.T3_TRANSLATE_CONFIG) process.exit(77);
 for await (const line of createInterface({ input: process.stdin })) {
   const msg = JSON.parse(line);
+  if (process.env.TEST_SCHEMA) {
+    send({ args: process.argv.slice(2), msg });
+    continue;
+  }
   if (msg.type === 'control_request' && msg.request?.subtype === 'initialize' && process.env.TEST_COMPACT) {
     const hooks = msg.request.hooks;
     if (hooks?.PostCompact?.[0]?.hookCallbackIds[0] !== 'external' || hooks?.PostCompact?.length !== 2)

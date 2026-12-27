@@ -32,6 +32,23 @@ export function invocation(provider, args) {
   const has = (flag, value) =>
     args.includes(flag + '=' + value) || (args.includes(flag) && args[args.indexOf(flag) + 1] === value);
   if (['--version', '-V', '--help', '-h', 'version', 'help'].includes(args[0])) return 'probe';
+  const schema = (flag) =>
+    args
+      .slice(0, args.includes('--') ? args.indexOf('--') : args.length)
+      .some((arg, i) =>
+        arg === flag
+          ? !!args[i + 1] && !args[i + 1].startsWith('-')
+          : arg.startsWith(flag + '=') && arg.length > flag.length + 1
+      );
+  if (provider === 'codex' && args[0] === 'exec' && schema('--output-schema')) return 'probe';
+  if (
+    provider === 'claude' &&
+    args[0] === '-p' &&
+    schema('--json-schema') &&
+    (has('--output-format', 'json') ||
+      (has('--input-format', 'stream-json') && has('--output-format', 'stream-json')))
+  )
+    return 'probe';
   if (provider === 'codex' && args[0] === 'app-server') {
     if (args[1] === '--help') return 'probe';
     if (args.includes('--listen') || args.some((s) => s.startsWith('--listen='))) {

@@ -1,4 +1,4 @@
-import { compact, contextLength, digest, rememberReplay } from './history.mjs';
+import { compact, contextLength, digest, rememberReplay, tail } from './history.mjs';
 import { protect } from './protect.mjs';
 
 // A session summary can contain material that would never be sent by the
@@ -12,6 +12,10 @@ const instruction =
 export function createCompaction({ history, settings, request, secrets }) {
   const limit = settings.context.maxChars;
   const budget = Math.min(16000, Math.floor(limit / 2));
+  // The newest quarter stays word for word. While everything fits in it, a
+  // compaction of the agent's own context changes nothing here: the full text
+  // is a better reference than a summary, and its cached prefix stays valid.
+  const outdated = (state) => tail(state.pairs, limit / 4);
   function clean(value) {
     if (
       typeof value !== 'string' ||
@@ -32,8 +36,7 @@ export function createCompaction({ history, settings, request, secrets }) {
   }
 
   function install(state, summary) {
-    rememberReplay(state, state.pairs);
-    state.pairs = [];
+    rememberReplay(state, state.pairs.splice(0, outdated(state)));
     state.summary = summary;
     delete state.claimUntil;
     delete state.pending;
@@ -51,8 +54,8 @@ export function createCompaction({ history, settings, request, secrets }) {
       if (id && !duplicate) s.completed = [...(s.completed ?? []).slice(-63), id];
       // Only adapters observing a live completion can introduce a summary.
       if (native) {
-        install(s, native);
-      } else if (s.pairs.length && !s.pending) {
+        if (outdated(s) || !s.pairs.length) install(s, native);
+      } else if (outdated(s) && !s.pending) {
         s.pending = id || true;
       }
       tx.dirty = true;
@@ -69,7 +72,10 @@ export function createCompaction({ history, settings, request, secrets }) {
       // can summarize a committed transcript. Keep this call bounded.
       return;
     }
-    if (!s.pairs.length) return;
+    if (!outdated(s)) {
+      delete s.pending;
+      return;
+    }
 
     // Make the claim durable *before* the paid call. A competing process
     // cannot charge the same snapshot. A lost response uses local recovery.
@@ -87,7 +93,7 @@ export function createCompaction({ history, settings, request, secrets }) {
     }
     let result;
     try {
-      const records = s.pairs.map(({ role, source }) => [role, source.replace(/⟦[^⟧]*⟧/gu, '[literal]')]);
+      const records = s.pairs.slice(0, outdated(s)).map(({ role, source }) => [role, source.replace(/⟦[^⟧]*⟧/gu, '[literal]')]);
       result = clean(
         await request(
           [

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdtemp, rm, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createHistory, rememberReplay } from '../src/history.mjs';
+import { createHistory, digest, rememberReplay } from '../src/history.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
 
@@ -33,24 +33,54 @@ function fixture(context = {}, handler, provider = 'codex') {
 
 const yes = { sessionId: 'thread-A' };
 const other = { sessionId: 'thread-B' };
+const exchange = (source, target, lang = 'English') => [
+  { role: 'user', content: 'Translate into ' + lang + ':\n' + source },
+  { role: 'assistant', content: target },
+];
+function extendsRequest(previous, answer, next) {
+  assert.deepEqual(next.messages.slice(0, -1), [...previous.messages, { role: 'assistant', content: answer }]);
+}
 test('stable prefix across directions and repeated ambiguous prompts; no raw literals', async () => {
   const { translate, calls } = fixture();
   const text = '检查 `hidden-fn`';
   await translate(text, 'in', yes);
   await translate('Ready', 'out', yes);
   await translate(text, 'in', yes);
-  assert.deepEqual(
-    calls.map((x) => x.messages.length),
-    [2, 3, 4]
-  );
-  for (let i = 0; i < 2; i++) {
-    const prev = calls[i].messages;
-    assert.deepEqual(calls[i + 1].messages.slice(0, prev.length - 1), prev.slice(0, -1));
-    assert.equal(calls[i + 1].messages.at(-2).content, prev.at(-1).content.split('\n').slice(1).join('\n'));
-  }
-  assert.doesNotMatch(JSON.stringify(calls), /hidden-fn|thread-A|就绪|Check /);
-  assert.match(calls[2].messages[1].content, /检查/);
-  assert.match(calls[2].messages[2].content, /Ready/);
+  assert.equal(calls.length, 3);
+  const [first, reply, repeat] = calls;
+  assert.equal(first.messages.length, 2);
+  assert.match(first.messages[1].content, /^Translate into English:\n检查 ⟦/);
+  const masked = first.messages[1].content.split('\n')[1];
+  extendsRequest(first, masked.replace('检查', 'Check'), reply);
+  extendsRequest(reply, '就绪', repeat);
+  assert.equal(reply.messages.at(-1).content, 'Translate into Simplified Chinese:\nReady');
+  assert.doesNotMatch(JSON.stringify(calls), /hidden-fn|thread-A/);
+});
+test('parallel batches replay in order after restart, omitting code-only paragraphs', async (t) => {
+  const { stateDir, file } = await storage(t);
+  const a = fixture({ stateDir });
+  await a.translate('运行', 'in', yes);
+  const parts = Array.from({ length: 27 }, (_, i) => '检查 ' + i);
+  parts.splice(3, 0, '```js\nprivateFunction();\n```');
+  const text = parts.join('\n\n');
+  assert.equal(await a.translate(text, 'in', yes), text.replaceAll('检查', 'Check'));
+  a.translate.close();
+  const [first, ...batches] = a.calls;
+  assert.ok(batches.length > 1);
+  for (const batch of batches) extendsRequest(first, 'Run', batch);
+  const sent = batches.map((b) => b.messages.at(-1).content.split('\n').slice(1).join('\n'));
+  assert.deepEqual(sent.join('\n\n').split('\n\n'), parts.filter((p) => p.startsWith('检查')));
+  const b = fixture({ stateDir });
+  await b.translate('Ready', 'out', yes);
+  await b.translate('运行', 'in', yes);
+  b.translate.close();
+  assert.deepEqual(b.calls[0].messages.slice(1, -1), [
+    ...exchange('运行', 'Run'),
+    ...sent.flatMap((source) => exchange(source, source.replaceAll('检查', 'Check'))),
+  ]);
+  extendsRequest(b.calls[0], '就绪', b.calls[1]);
+  assert.doesNotMatch(JSON.stringify([a.calls, b.calls]), /privateFunction|```/);
+  assert.doesNotMatch((await readFile(file)).toString(), /privateFunction/);
 });
 test('simultaneous sessions have isolated histories and repeat in order', async () => {
   const { translate, calls } = fixture();
@@ -60,7 +90,7 @@ test('simultaneous sessions have isolated histories and repeat in order', async 
     translate('Ready', 'out', yes),
   ]);
   await translate('Ready', 'out', other);
-  const out = calls.filter((c) => c.messages.length === 3);
+  const out = calls.filter((c) => c.messages.length === 4);
   assert.equal(out.length, 2);
   assert.equal(out.filter((c) => JSON.stringify(c).includes('检查')).length, 1);
   assert.equal(out.filter((c) => JSON.stringify(c).includes('运行')).length, 1);
@@ -88,7 +118,7 @@ test('errors never enter history and duplicate events and replays do not append'
   await translate('Ready', 'out', { ...id, replay: true });
   await translate('检查', 'in', yes);
   assert.equal(calls.length, 3);
-  assert.equal(calls[2].messages.length, 3);
+  assert.equal(calls[2].messages.length, 4);
   assert.doesNotMatch(JSON.stringify(calls[2]), /运行/);
 });
 test('local compaction keeps original terminology and the contiguous newest messages', async () => {
@@ -100,9 +130,9 @@ test('local compaction keeps original terminology and the contiguous newest mess
   assert.ok(smaller.length >= 2);
   for (const c of smaller) {
     assert.match(JSON.stringify(c), /术语指的是/);
-    assert.ok(c.messages.length < 10);
+    assert.ok(c.messages.length <= 10);
     const prev = calls[calls.indexOf(c) - 1].messages;
-    assert.deepEqual(c.messages.slice(-4, -2), prev.slice(-3, -1));
+    assert.deepEqual(c.messages.slice(-5, -3), prev.slice(-3, -1));
   }
   assert.equal(calls.length, 37);
 });
@@ -128,7 +158,7 @@ test('opt-in private history survives a restart without storing original code or
   );
   await b.translate('运行', 'in', yes);
   assert.equal(b.calls.length, 1);
-  assert.equal(b.calls[0].messages.length, 4);
+  extendsRequest(a.calls[1], '就绪', b.calls[0]);
   b.translate.close();
   const c = fixture({ stateDir }, undefined, 'claude');
   await c.translate('运行', 'in', yes);
@@ -146,15 +176,32 @@ test('an invalid translation is retried without history, never transmitted as so
   const a = fixture({}, ({ basic }) => (++tries === 2 ? '中文未翻译' : basic));
   await a.translate('检查', 'in', yes);
   assert.equal(await a.translate('运行', 'in', yes), 'Run');
-  assert.equal(a.calls[1].messages.length, 3);
+  extendsRequest(a.calls[0], 'Check', a.calls[1]);
   assert.equal(a.calls[2].messages.length, 2);
   assert.doesNotMatch(JSON.stringify(a.calls[2]), /检查/);
   await a.translate('Ready', 'out', yes);
-  assert.equal(a.calls[3].messages.length, 4);
+  extendsRequest(a.calls[1], 'Run', a.calls[3]);
   assert.doesNotMatch(JSON.stringify(a.calls[3]), /中文未翻译/);
   const b = fixture({}, () => '错误');
   await assert.rejects(b.translate('检查', 'in', yes));
   assert.equal(b.calls.length, 3);
+});
+
+test('a reply repaired without context extends its original request after reopening', async (t) => {
+  const { stateDir } = await storage(t);
+  const a = fixture({ stateDir }, ({ last, basic }) =>
+    last.startsWith('Translate into Simplified Chinese') ? 'Wrong\nlayout' : basic
+  );
+  await a.translate('运行', 'in', yes);
+  assert.equal(await a.translate('Ready', 'out', yes), '就绪');
+  a.translate.close();
+  assert.equal(a.calls.length, 3);
+  extendsRequest(a.calls[0], 'Run', a.calls[1]);
+  assert.deepEqual(a.calls[2].messages.slice(1), [{ role: 'user', content: 'Ready' }]);
+  const b = fixture({ stateDir });
+  await b.translate('检查', 'in', yes);
+  b.translate.close();
+  extendsRequest(a.calls[1], '就绪', b.calls[0]);
 });
 
 test('reordered display literals keep their identities on replay after restart and compaction', async (t) => {
@@ -200,7 +247,10 @@ test('concurrent writers cannot silently replace history after a restart', async
   resume();
   assert.equal(await a, 'Check');
   await fast.translate('Ready', 'out', yes);
-  assert.deepEqual(fast.calls[1].messages.slice(1, -1).map((m) => m.content), ['运行', '检查']);
+  assert.deepEqual(fast.calls[1].messages.slice(1, -1), [
+    ...exchange('运行', 'Run'),
+    ...exchange('检查', 'Check'),
+  ]);
   fast.translate.close();
   slow.translate.close();
 });
@@ -225,14 +275,55 @@ test('failed multi-part turns leave no partial translation in later prefixes', a
   await t.translate('Ready', 'out', yes);
   assert.equal(t.calls.at(-1).messages.length, 2);
 });
+test('follow defaults depend on the exact origin and respect explicit limits', () => {
+  const limit = (baseUrl, context = {}) =>
+    translatorSettings({ baseUrl, model: 'fake', context: { compaction: 'follow', ...context } }, 'fixture').context.maxChars;
+  const deepseek = 'https://api.deepseek.com/v1';
+  assert.equal(limit(deepseek), 240000);
+  assert.equal(limit('https://api.deepseek.com.example.org'), 48000);
+  assert.equal(limit(deepseek, { maxChars: 4096 }), 4096);
+  assert.equal(limit(deepseek, { compaction: 'local' }), 12000);
+});
+
+test('v0.4.5 history without sent supports replay, append and reopen', async (t) => {
+  const { stateDir, db, file } = await storage(t);
+  await writeFile(file, '', { mode: 0o600 });
+  const legacy = db();
+  legacy.exec(`CREATE TABLE history (
+    scope TEXT PRIMARY KEY, revision INTEGER NOT NULL, updated INTEGER NOT NULL, payload TEXT NOT NULL
+  )`);
+  const url = 'http://localhost:10000/v1/chat/completions';
+  const namespace = JSON.stringify(['sources-v3', 'codex', url, 'fake', 'en', digest('')]);
+  const key = digest(namespace + '\0' + yes.sessionId);
+  const pairs = [
+    { role: 'user', source: '检查', target: 'Check', hash: digest('in\0检查'), reverse: digest('out\0Check'), event: null },
+    { role: 'assistant', source: 'Ready', target: '就绪', hash: digest('out\0Ready'), reverse: null, event: digest('old') },
+  ];
+  legacy.prepare('INSERT INTO history VALUES (?,1,?,?)').run(key, Date.now(), JSON.stringify({ pairs, archive: [] }));
+  const a = fixture({ stateDir });
+  assert.equal(await a.translate('Ready', 'out', { ...yes, replay: true, eventId: 'old' }), '就绪');
+  await a.translate('运行', 'in', yes);
+  a.translate.close();
+  assert.equal(a.calls.length, 1);
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), [
+    ...exchange('检查', 'Check'),
+    ...exchange('Ready', '就绪', 'Simplified Chinese'),
+  ]);
+  const b = fixture({ stateDir });
+  await b.translate('检查', 'in', yes);
+  b.translate.close();
+  extendsRequest(a.calls[0], 'Run', b.calls[0]);
+});
+
 test('rejects invalid history options', () => {
   for (const value of [{ maxChars: 16 }, { maxChars: Infinity }, { stateDir: 'relative' }, 'on', []]) {
     assert.throws(() => fixture(value));
   }
 });
 
-test('already-target text joins context, but inline media, code and secrets cannot enter it', async () => {
-  const a = fixture();
+test('already-target text joins context, but inline media, code and secrets cannot enter it', async (t) => {
+  const { stateDir, file } = await storage(t);
+  const a = fixture({ stateDir });
   await a.translate('Already English', 'in', yes);
   await a.translate('已完成', 'out', yes);
   const media = 'data:image/png;base64,dummy-data';
@@ -241,10 +332,13 @@ test('already-target text joins context, but inline media, code and secrets cann
   assert.equal(await a.translate('检查 ' + synthetic, 'in', yes), 'Check ' + synthetic);
   await a.translate('检查', 'in', yes);
   assert.equal(a.calls.length, 3);
-  assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx|dummy-data|data:image/);
+  a.translate.close();
+  const privateText = /Bearer|xxxxxxxx|dummy-data|data:image/;
+  assert.doesNotMatch(JSON.stringify(a.calls), privateText);
+  assert.doesNotMatch((await readFile(file)).toString(), privateText);
   assert.deepEqual(a.calls[0].messages.slice(1, -1), [
-    { role: 'user', content: 'Already English' },
-    { role: 'assistant', content: '已完成' },
+    ...exchange('Already English', 'Already English'),
+    ...exchange('已完成', '已完成', 'Simplified Chinese'),
   ]);
 });
 
@@ -415,6 +509,8 @@ test('malformed payloads are isolated by session and repaired by the next write'
     { ...entry('bad'), target: 2 },
     { ...entry('bad'), source: [] },
     { ...entry('bad'), hash: {} },
+    { ...entry('bad'), sent: [['source']] },
+    { ...entry('bad'), sent: [['source', 2]] },
   ];
   for (const payload of [
     '{',

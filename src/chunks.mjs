@@ -29,6 +29,7 @@ export function groupChunks(adapter) {
       const update = msg?.method === 'session/update' ? msg.params?.update : null;
       const isText =
         update?.sessionUpdate === 'agent_message_chunk' &&
+        !adapter.passthrough?.(msg) &&
         update.content?.type === 'text' &&
         typeof update.content.text === 'string';
       const list = [];
@@ -44,10 +45,7 @@ export function groupChunks(adapter) {
         if (!pending) pending = msg;
         else pending.params.update.content.text += update.content.text;
         const s = pending.params.update.content.text;
-        if (
-          s.length > 32000 ||
-          (s.endsWith('\n\n') && (s.match(/^(?: {0,3})(?:```|~~~)/gm) ?? []).length % 2 === 0)
-        ) {
+        if (s.length > 32000 || s.endsWith('\n\n')) {
           list.push(await drain());
         }
       } else list.push(await adapter.output(msg));
@@ -55,4 +53,28 @@ export function groupChunks(adapter) {
       return messages.length > 1 ? new Batch(messages) : (messages[0] ?? null);
     },
   };
+}
+
+// A tool notification or the size limit can flush half of a code block. Leave
+// such a half untouched and remember its delimiter until a line closes it.
+// Everything between goes to the translator once, with its own blocks masked.
+export async function renderChunk(state, text, render) {
+  if (typeof text !== 'string') return text;
+  let from = state.fence ? text.length : 0;
+  let to = text.length;
+  let carried = !!state.fence;
+  for (const match of text.matchAll(/^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})([^\n]*)(?:\n|$)/gm)) {
+    const [line, marker, info] = match;
+    if (state.fence) {
+      if (!marker.startsWith(state.fence) || info.trim()) continue;
+      state.fence = '';
+      to = text.length;
+      if (carried) from = match.index + line.length;
+      carried = false;
+    } else if (!marker.startsWith('`') || !info.includes('`')) {
+      state.fence = marker;
+      to = match.index;
+    }
+  }
+  return text.slice(0, from) + (to > from ? await render(text.slice(from, to)) + text.slice(to) : text.slice(from));
 }
