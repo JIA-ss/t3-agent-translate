@@ -44,7 +44,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
     send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
   } else if (msg.type === 'user') {
-    if (msg.message.content !== 'Only inspect the tests.') process.exit(71);
+    if (process.env.TEST_COMPLETION && msg.message.content.startsWith('Delegated task ')) {
+      if (!msg.message.content.endsWith('\n[Child reply translation unavailable.]')) process.exit(72);
+      send({
+        type: 'assistant',
+        thinking_display: 'summarized',
+        narration_block_indexes: [0],
+        message: {
+          id: 'progress',
+          role: 'assistant',
+          content: [{ type: 'thinking', thinking: 'Checking progress.', signature: 'private-signature' }],
+        },
+      });
+    } else if (msg.message.content !== 'Only inspect the tests.') process.exit(71);
     send({
       type: 'stream_event',
       event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Tests pass' } },

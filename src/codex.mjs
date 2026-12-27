@@ -52,11 +52,15 @@ export function createCodex({ translate, failureText }) {
   const seenItems = new Map();
   const compactedTurns = new Map();
   const safe = async (text, sessionId, meta) => {
-    if (!text) return text;
+    if (!text || !text.trim()) return { ok: true, text };
     try {
-      return await translate(text, 'out', { sessionId, ...meta });
+      const translated = await translate(text, 'out', { sessionId, ...meta });
+      if (typeof translated !== 'string' || translated.trim().length === 0) {
+        return { ok: false, text };
+      }
+      return { ok: true, text: translated };
     } catch {
-      return failureText;
+      return { ok: false, text };
     }
   };
   const key = (threadId, text) => JSON.stringify([threadId, text]);
@@ -77,11 +81,15 @@ export function createCodex({ translate, failureText }) {
       for (let i = 0; i < p.input.length; i++) {
         const part = p.input[i];
         const prefix = prefixes[i];
-        parts.push(
-          mask[i]
-            ? prefix + (await translate(part.text.slice(prefix.length), 'in', { sessionId }))
-            : part.text
-        );
+        if (!mask[i]) {
+          parts.push(part.text);
+          continue;
+        }
+        const raw = part.text.slice(prefix.length);
+        const translated = await translate(raw, 'in', { sessionId });
+        if (typeof translated !== 'string' || (raw.trim().length > 0 && translated.trim().length === 0))
+          throw new Error('Invalid input translation');
+        parts.push(prefix + translated);
       }
       p.input.forEach((part, i) => {
         if (!mask[i]) return;
@@ -111,11 +119,12 @@ export function createCodex({ translate, failureText }) {
       const text = it.text;
       if (cached?.text === text) it.text = cached.display;
       else {
-        it.text = await safe(text, it.type === 'agentMessage' ? threadId : undefined, {
+        const res = await safe(text, it.type === 'agentMessage' ? threadId : undefined, {
           replay,
           eventId: it.id,
         });
-        if (k && it.text !== failureText) boundedSet(seenItems, k, { text, display: it.text });
+        it.text = res.text;
+        if (k && res.ok) boundedSet(seenItems, k, { text, display: res.text });
       }
     }
     if (it?.type === 'userMessage' && Array.isArray(it.content)) {
@@ -124,7 +133,7 @@ export function createCodex({ translate, failureText }) {
         const original = sent.get(key(threadId, part.text));
         if (original != null) part.text = original;
         else if (!/^\s*(?:<external_|\[T3 Code:)/.test(part.text))
-          part.text = await safe(part.text, threadId, { replay: true });
+          part.text = (await safe(part.text, threadId, { replay: true })).text;
       }
     }
   }
@@ -138,7 +147,7 @@ export function createCodex({ translate, failureText }) {
       result.text.trim()
     ) {
       const suggestion = await safe(result.text);
-      result.text = suggestion === failureText ? '' : suggestion;
+      result.text = suggestion.ok ? suggestion.text : '';
       return message;
     }
     if (method === undefined && lookups.has(id)) {
@@ -196,10 +205,12 @@ export function createCodex({ translate, failureText }) {
       if ((chunk.match(/^(?: {0,3})(?:```|~~~)/gm) ?? []).length % 2 !== 0) return null;
       state.buffer = state.buffer.slice(end + 2);
       state.received += chunk;
-      p.delta = await safe(chunk, method === 'item/agentMessage/delta' ? p.threadId : undefined, {
+      const res = await safe(chunk, method === 'item/agentMessage/delta' ? p.threadId : undefined, {
         eventId: p.itemId + ':' + state.received.length,
       });
-      state.rendered += p.delta;
+      p.delta = res.text;
+      state.rendered += res.text;
+      if (!res.ok) state.failed = true;
       return message;
     }
     if (method === 'item/completed' || method === 'item/started') {
@@ -214,14 +225,13 @@ export function createCodex({ translate, failureText }) {
         it.text.startsWith(state.received)
       ) {
         const text = it.text;
-        it.text =
-          state.rendered +
-          (await safe(
-            text.slice(state.received.length),
-            it.type === 'agentMessage' ? p.threadId : undefined,
-            { eventId: it.id }
-          ));
-        if (it.id && p.threadId && !it.text.includes(failureText))
+        const res = await safe(
+          text.slice(state.received.length),
+          it.type === 'agentMessage' ? p.threadId : undefined,
+          { eventId: it.id }
+        );
+        it.text = state.rendered + res.text;
+        if (it.id && p.threadId && !state.failed && res.ok)
           boundedSet(seenItems, key(p.threadId, it.id), { text, display: it.text });
       } else await item(it, p.threadId, method === 'item/started');
     }

@@ -216,7 +216,7 @@ const claudeUser = (text, id = 's') => ({
 test('Claude blocks a reversed instruction including an initial unbound input', async () => {
   for (const id of ['', 's']) {
     const a = fixture('claude', { candidate: 'Commit the code now.' });
-    await assert.rejects(a.rewriteInput(claudeUser('先不提交代码', id)), /input blocked/);
+    assert.match((await a.rewriteInput(claudeUser('先不提交代码', id))).message.errors[0], /授权限制/);
     assert.equal(a.calls.length, 1);
     a.close();
   }
@@ -311,5 +311,144 @@ test('untrusted and nested sender notes fail closed', async () => {
   });
   assert.equal(x.message.error.code, -32008);
   assert.equal(a.calls.length, 0);
+  a.close();
+});
+
+const completionHeader =
+  'Delegated task "Demo · Report" [completed] in child thread thread:delegated-task:command%3Amcp%3Ademo%3Adelegate-task%3Atest1234 (…1234):\n';
+const unavailable = '【译文暂不可用，请稍后重试】';
+
+test('a delegated translation failure is a status, not a new instruction or a reason to stop Claude', async () => {
+  const a = fixture('claude', { candidate: 'Translation temporarily unavailable. Please try again later.' });
+  const delivered = await a.rewriteInput(claudeUser(completionHeader + unavailable));
+  assert.equal(delivered.message.content, completionHeader + '[Child reply translation unavailable.]');
+  assert.equal(a.calls.length, 0);
+  const next = await a.rewriteInput(claudeUser('开始'));
+  assert.equal(next.message.content, 'Start');
+  assert.doesNotMatch(JSON.stringify(a.calls), /thread:delegated|translation unavailable|暂不可用/);
+  a.close();
+});
+
+test('extra instructions and malformed notices must still go through input validation', async () => {
+  for (const content of [
+    completionHeader + unavailable + '\n暂不修改文件',
+    completionHeader + '暂不修改文件',
+    '暂不修改文件\n' + completionHeader + unavailable,
+    completionHeader.replace('Demo · Report', '暂不修改文件') + unavailable,
+    '暂不修改文件',
+  ]) {
+    const a = fixture('claude', { candidate: 'Modify files.' });
+    assert.match((await a.rewriteInput(claudeUser(content))).message.errors[0], /未发送/);
+    assert.ok(a.calls.length > 0);
+    a.close();
+  }
+});
+
+test('Claude translates only SDK-marked public narration, without signatures, history or duplicate result text', async () => {
+  const a = fixture('claude', { candidate: '正在测试。' });
+  await a.rewriteInput(claudeUser('开始'));
+  const block = { type: 'thinking', thinking: 'Testing now.', signature: 'opaque-signature' };
+  const envelope = {
+    type: 'assistant',
+    session_id: 's',
+    thinking_display: 'summarized',
+    narration_block_indexes: [0],
+    message: { id: 'm', role: 'assistant', content: [block] },
+  };
+  for (const patch of [
+    { narration_block_indexes: undefined },
+    { narration_block_indexes: [1] },
+    { narration_block_indexes: [0, 0] },
+    { narration_block_indexes: ['0'] },
+    { narration_block_indexes: [0, 1] },
+    { thinking_display: 'omitted' },
+    { thinking_display: undefined },
+  ]) {
+    const frame = { ...envelope, ...patch };
+    assert.deepEqual(await a.rewriteOutput(structuredClone(frame)), frame);
+  }
+  assert.equal(a.calls.length, 1);
+  const projected = await a.rewriteOutput(structuredClone(envelope));
+  assert.deepEqual(projected.message.content, [{ type: 'text', text: '正在测试。' }]);
+  assert.equal(projected.narration_block_indexes, undefined);
+  assert.equal(a.calls.length, 2);
+  assert.equal(a.calls[1].messages.length, 2);
+  assert.doesNotMatch(JSON.stringify(a.calls[1]), /opaque-signature|开始/);
+  await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 's', result: 'Done.' });
+  await a.rewriteInput(claudeUser('结束'));
+  assert.doesNotMatch(JSON.stringify(a.calls.slice(2)), /Testing now|opaque-signature|正在测试/);
+  a.close();
+});
+
+test('usage separates validation retries and rejections from backend outages without retaining either text', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'validation-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const a = fixture('claude', { dir, candidate: '译文缺少标记' });
+  const failed = await a.rewriteOutput({
+    type: 'assistant',
+    session_id: 's',
+    message: { id: 'm', role: 'assistant', content: [{ type: 'text', text: 'Look at `hidden-call`.' }] },
+  });
+  assert.equal(failed.message.content[0].text, 'Look at `hidden-call`.');
+  a.close();
+  const report = usageReport(dir);
+  assert.equal(report.totals.requests, 2);
+  assert.equal(report.totals.failures, 0);
+  assert.deepEqual(
+    report.validation.map(({ kind, reason, action, count }) => [kind, reason, action, count]),
+    [
+      ['output', 'lost_placeholder', 'blocked', 1],
+      ['output', 'lost_placeholder', 'retry', 1],
+    ]
+  );
+  assert.doesNotMatch(JSON.stringify(report), /hidden-call|译文缺少|Look at/);
+});
+
+test('public narration is isolated from adjacent unmarked reasoning, tools, and errors', async () => {
+  const a = fixture('claude', { candidate: '检查中。' });
+  const hidden = { type: 'thinking', thinking: 'private marker', signature: 'keep' },
+    tool = { type: 'tool_use', name: 'fixture', input: { test: 'private tool' } };
+  const event = {
+    type: 'assistant',
+    thinking_display: 'summarized',
+    narration_block_indexes: [1],
+    session_id: 's',
+    message: {
+      id: 'm',
+      role: 'assistant',
+      content: [hidden, { type: 'thinking', thinking: 'Checking now.', signature: 'do not send' }, tool],
+    },
+  };
+  const out = await a.rewriteOutput(structuredClone(event));
+  assert.deepEqual(out.message.content, [hidden, { type: 'text', text: '检查中。' }, tool]);
+  assert.equal(a.calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(a.calls), /private|do not send/);
+  event.message.content[1].thinking = 'Check Bearer ' + 'x'.repeat(26);
+  const blocked = await a.rewriteOutput(structuredClone(event));
+  assert.deepEqual(blocked.message.content[1], { type: 'text', text: unavailable });
+  assert.equal(a.calls.length, 1);
+  a.close();
+});
+
+test('Claude restores an invalid paragraph from source while keeping validated translations out of the failed turn cache', async () => {
+  const a = fixture('claude', { candidate: '第一段正常。\n\n丢失文件名的段落。\n\n最后一段。' });
+  const source = 'Ready.\n\nChecked `privateName`.\n\nDone.';
+  const response = await a.rewriteOutput({
+    type: 'assistant',
+    session_id: 's',
+    message: { id: 'a', role: 'assistant', content: [{ type: 'text', text: source }] },
+  });
+  const display = response.message.content[0].text;
+  assert.equal(display, '第一段正常。\n\nChecked `privateName`.\n\n最后一段。');
+  const final = await a.rewriteOutput({
+    type: 'result',
+    subtype: 'success',
+    session_id: 's',
+    result: source,
+  });
+  assert.equal(final.result, display);
+  assert.equal(a.calls.length, 2);
+  await a.rewriteInput(claudeUser('开始'));
+  assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /第一段|丢失文件名|privateName|Checked/);
   a.close();
 });

@@ -3,11 +3,12 @@ import { verifyInput } from './guard.mjs';
 import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
-import { protect } from './protect.mjs';
+import { protect, PartialDisplayError } from './protect.mjs';
 import { languages } from './config.mjs';
 
 export const failureText = '【译文暂不可用，请稍后重试】';
 const han = /\p{Script=Han}/u;
+const paragraphBreak = /\r?\n[ \t]*\r?\n/;
 const secrets =
   /(?:\bBearer\s+\S{8,}|\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|password|secret)\b\s*[:=]\s*["']?[^\s"']{5,})/iu;
 
@@ -107,7 +108,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     if (secrets.test(text)) throw new Error('possible secret');
     if (/data:(?:image|audio|video)\/|data:[^,\n]*;base64,/i.test(text))
       throw new Error('embedded media unsupported');
-    const { masked, prose, restore, originals } = protect(text);
+    const { masked, prose, restore, originals, paragraphs } = protect(text, { display: !inbound });
     if (inbound && modelLanguage !== 'ja' && originals.some((e) => han.test(e.literal)))
       throw new Error('protected text contains Han characters');
     if (!/\p{L}/u.test(prose)) return text;
@@ -119,12 +120,16 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const format = (value) =>
       text.slice(0, text.length - text.trimStart().length) + value + text.slice(text.trimEnd().length);
     const hash = digest(dir + '\0' + text.trim());
-    // Older wrappers restore by position. They must miss the cache rather
-    // than silently swap two literals if the user rolls back this version.
-    const displayHash = !inbound && originals.length > 1 ? 'keyed:' + hash : hash;
+    // Display masking can group several numbers into one key. Older
+    // wrappers must miss those entries, including during rollback.
+    const displayHash = !inbound && originals.length ? 'display-v2:' + hash : hash;
     const event = meta.eventId ? digest(String(meta.eventId)) : null;
     if (tx && (meta.replay || event)) {
-      const exact = (p) => p.hash === displayHash || p.hash === hash || p.reverse === hash;
+      const exact = (p) =>
+        p.hash === displayHash ||
+        p.hash === hash ||
+        (!inbound && p.hash === 'keyed:' + hash) ||
+        p.reverse === hash;
       const pairs = tx.state.archive.concat(tx.state.pairs);
       const match =
         pairs.findLast((p) => event && p.event === event && exact(p)) ??
@@ -135,8 +140,10 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         const template = reverse ? match.source : match.target;
         // A translated user echo may tokenize differently on the way back.
         // Treat it as a cache miss rather than guessing a new binding.
-        if ((reference.match(/⟦[^⟧]*⟧/g) ?? []).length === originals.length)
-          return format(restore(template, { display: !inbound && !reverse, reference }));
+        const legacy = !inbound && (reverse || match.hash !== displayHash);
+        const binding = legacy ? protect(text) : { originals, restore };
+        if ((reference.match(/⟦[^⟧]*⟧/g) ?? []).length === binding.originals.length)
+          return format(binding.restore(template, { display: !inbound && !reverse, reference }));
       }
     }
     const live = tx && !meta.replay;
@@ -149,7 +156,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const source = masked.trim();
     const role = inbound ? 'user' : 'assistant';
     if (bypass) {
-      transcript.push({ source, role, target: source, hash, event, reverse: null });
+      transcript.push({ source, role, target: source, hash: displayHash, event, reverse: null });
       if (!tx.draft) tx.dirty = true;
       return text;
     }
@@ -186,8 +193,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       }
       messages.splice(0, messages.length, first, ...kept, current);
     }
-    function validate(result) {
-      const translated = restore(result, { display: !inbound });
+    function validate(result, bind = restore) {
+      const translated = bind(result, { display: !inbound });
       if (secrets.test(translated) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(translated))
         throw new Error('unsafe output');
       if (inbound) {
@@ -201,19 +208,66 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       return translated;
     }
     const kind = inbound ? 'input' : 'output';
-    let result = await request(messages, undefined, kind);
-    let translated;
-    try {
-      translated = validate(result);
-    } catch (error) {
-      // Only a malformed translation is retried. Never retry transport or
-      // authentication failures, and never forward the unvalidated source.
-      if (!live) throw error;
-      result = await request(single, undefined, kind);
-      translated = validate(result);
+    function rejected(reason, retry) {
+      try {
+        usage?.validation(settings.provider, kind, reason, retry);
+      } catch {
+        process.stderr.write('t3-agent-translate: could not record aggregate validation count.\n');
+      }
+    }
+    let result, translated, parts;
+    // Transport and authentication failures never reach the validation retry.
+    for (const attempt of live ? [messages, single] : [single]) {
+      result = await request(attempt, undefined, kind);
+      try {
+        translated = validate(result);
+        break;
+      } catch (error) {
+        const retry = attempt !== single;
+        // Keep independently valid paragraphs across the existing retry.
+        // Never guess alignment or salvage instructions or unsafe output.
+        if (
+          !inbound &&
+          paragraphBreak.test(source) &&
+          ['placeholder mismatch', 'lost placeholder', 'untranslated reply'].includes(error.message)
+        ) {
+          if (!parts) {
+            const maskedParts = source.split(paragraphBreak);
+            parts = paragraphs().map((bind, i) => ({ bind, original: bind(maskedParts[i]) }));
+          }
+          const pieces = result.split(paragraphBreak);
+          if (parts.length === pieces.length) {
+            for (const [i, part] of parts.entries()) {
+              if (part.text) continue;
+              try {
+                part.text = validate(pieces[i], part.bind);
+                part.masked = pieces[i];
+              } catch {
+                // Bad or foreign keys never contribute text to the display.
+              }
+            }
+          }
+          if (parts.every((p) => p.text)) {
+            result = parts.map((p) => p.masked).join('\n\n');
+            translated = validate(result);
+            break;
+          }
+          if (!retry && parts.some((p) => p.text)) {
+            rejected(error.message, false);
+            throw new PartialDisplayError(format(parts.map((p) => p.text ?? p.original).join('\n\n')));
+          }
+        }
+        rejected(error.message, retry);
+        if (!retry) throw error;
+      }
     }
     if (inbound) {
-      await verifyInput(source, result, modelLanguage, request);
+      try {
+        await verifyInput(source, result, modelLanguage, request);
+      } catch (error) {
+        rejected('input review', false);
+        throw error;
+      }
     }
     if (tx) {
       const record = {

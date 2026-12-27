@@ -440,7 +440,7 @@ test('output translates ACP v2 agent_message upserts and preserves non-text bloc
   assert.deepEqual((await adapter.output(omitted)).params.update._meta, { pin: true });
 });
 
-test('output never leaks English on failure, suppresses trailing chunks, and resets on replay or new turn', async () => {
+test('output falls back to original on failure without suppressing trailing chunks, and retries on replay', async () => {
   let failSecret = true;
   const { translate } = makeRecorder(
     {},
@@ -482,8 +482,9 @@ test('output never leaks English on failure, suppresses trailing chunks, and res
   };
 
   const out1 = await adapter.output(chunk1);
-  assert.equal(out1.params.update.content.text, '[翻译失败]');
-  assert.equal(await adapter.output(chunk2), null);
+  assert.equal(out1.params.update.content.text, 'secret english');
+  const out2 = await adapter.output(chunk2);
+  assert.equal(out2.params.update.content.text, 'ZH(more english)');
 
   // Another messageId in the same session still works.
   const otherMsg = {
@@ -500,7 +501,7 @@ test('output never leaks English on failure, suppresses trailing chunks, and res
   };
   assert.equal((await adapter.output(otherMsg)).params.update.content.text, 'ZH(hello)');
 
-  // session/load clears failure flag so replay can retry once translator recovers.
+  // session/load replay retries the failed chunk once translator recovers.
   failSecret = false;
   await adapter.input({
     jsonrpc: '2.0',
@@ -523,7 +524,7 @@ test('output never leaks English on failure, suppresses trailing chunks, and res
   assert.equal((await adapter.output(replay)).params.update.content.text, 'ZH(secret english)');
 });
 
-test('output resets unnamed ACP v1 stream failure at turn boundaries', async () => {
+test('output preserves unnamed ACP v1 stream order on failure and keeps translating', async () => {
   const adapter = createAntigravity({
     failureText: '[翻译失败]',
     translate: async (text, direction) => {
@@ -547,20 +548,18 @@ test('output resets unnamed ACP v1 stream failure at turn boundaries', async () 
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'bad' } },
     },
   });
-  assert.equal(firstFail.params.update.content.text, '[翻译失败]');
+  assert.equal(firstFail.params.update.content.text, 'bad');
 
-  // Subsequent chunk in the same unnamed turn is suppressed.
-  assert.equal(
-    await adapter.output({
-      jsonrpc: '2.0',
-      method: 'session/update',
-      params: {
-        sessionId: 'sess_v1',
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tail' } },
-      },
-    }),
-    null
-  );
+  // Subsequent chunk in the same unnamed turn is NOT suppressed.
+  const tail = await adapter.output({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'sess_v1',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tail' } },
+    },
+  });
+  assert.equal(tail.params.update.content.text, 'ZH(tail)');
 
   // Prompt RPC response ends the unnamed turn so the next reply translates.
   await adapter.output({ jsonrpc: '2.0', id: 100, result: { stopReason: 'end_turn' } });
@@ -574,8 +573,8 @@ test('output resets unnamed ACP v1 stream failure at turn boundaries', async () 
   });
   assert.equal(nextTurn.params.update.content.text, 'ZH(good)');
 
-  // state_update idle also resets an unnamed failure boundary.
-  await adapter.output({
+  // state_update idle also resets unnamed stream cleanly.
+  const idleFail = await adapter.output({
     jsonrpc: '2.0',
     method: 'session/update',
     params: {
@@ -583,6 +582,7 @@ test('output resets unnamed ACP v1 stream failure at turn boundaries', async () 
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'bad' } },
     },
   });
+  assert.equal(idleFail.params.update.content.text, 'bad');
   await adapter.output({
     jsonrpc: '2.0',
     method: 'session/update',
@@ -602,12 +602,13 @@ test('output resets unnamed ACP v1 stream failure at turn boundaries', async () 
   assert.equal(afterIdle.params.update.content.text, 'ZH(recovered)');
 });
 
-test('output replaces invalid translator output and failing agent_message blocks with failureText', async () => {
+test('output falls back to original text on invalid translator output and failing agent_message blocks', async () => {
   const adapter = createAntigravity({
     failureText: '[翻译失败]',
     translate: async (text) => {
       if (text === 'empty') return '   ';
       if (text === 'bad') throw new Error('err');
+      if (text === 'nonstring') return 42;
       return `ZH(${text})`;
     },
   });
@@ -620,11 +621,11 @@ test('output replaces invalid translator output and failing agent_message blocks
       update: {
         sessionUpdate: 'agent_message_chunk',
         messageId: 'm_empty',
-        content: { type: 'text', text: 'empty' },
+        content: { type: 'text', text: '  empty\n' },
       },
     },
   };
-  assert.equal((await adapter.output(emptyChunk)).params.update.content.text, '[翻译失败]');
+  assert.equal((await adapter.output(emptyChunk)).params.update.content.text, '  empty\n');
 
   const upsert = {
     jsonrpc: '2.0',
@@ -638,6 +639,7 @@ test('output replaces invalid translator output and failing agent_message blocks
           { type: 'text', text: 'ok' },
           { type: 'image', data: 'AAAA', mimeType: 'image/png' },
           { type: 'text', text: 'bad' },
+          { type: 'text', text: ' nonstring ' },
         ],
       },
     },
@@ -645,7 +647,8 @@ test('output replaces invalid translator output and failing agent_message blocks
   const out = await adapter.output(upsert);
   assert.equal(out.params.update.content[0].text, 'ZH(ok)');
   assert.equal(out.params.update.content[1].type, 'image');
-  assert.equal(out.params.update.content[2].text, '[翻译失败]');
+  assert.equal(out.params.update.content[2].text, 'bad');
+  assert.equal(out.params.update.content[3].text, ' nonstring ');
 
   // Non-text chunk passes through untouched on a healthy message.
   const imgChunk = {
@@ -976,7 +979,7 @@ test('marks session/load and session/resume outputs as replay until matching RPC
   ]);
 });
 
-test('ID-less prompt failure suppression does not bleed into named sessions', async () => {
+test('ID-less prompt failure fallback does not bleed into named sessions', async () => {
   const adapter = createAntigravity({
     failureText: '[翻译失败]',
     translate: async (text, direction, meta) => {
@@ -999,7 +1002,7 @@ test('ID-less prompt failure suppression does not bleed into named sessions', as
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'bad' } },
     },
   });
-  assert.equal(fail.params.update.content.text, '[翻译失败]');
+  assert.equal(fail.params.update.content.text, 'bad');
 
   // Named session (even literal __default__) is unaffected.
   const ok = await adapter.output({
@@ -1012,7 +1015,7 @@ test('ID-less prompt failure suppression does not bleed into named sessions', as
   });
   assert.equal(ok.params.update.content.text, 'ZH(bad)');
 
-  // Prompt RPC response ends the ID-less failure boundary.
+  // Prompt RPC response ends the ID-less turn boundary.
   await adapter.output({ jsonrpc: '2.0', id: 200, result: {} });
   const recovered = await adapter.output({
     jsonrpc: '2.0',

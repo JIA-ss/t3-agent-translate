@@ -90,12 +90,12 @@ for (const [name, format] of Object.entries(formats)) {
     a.close();
   });
   test(
-    name + ' rejects image messages before translation and rolls back partial input on error',
+    name + ' rejects unrecognized image shapes before translation and rolls back partial input on error',
     async () => {
       const a = bridge(name);
       async function blocked(parts) {
         const run = () => a.rewriteInput(format.ask('abc', parts));
-        if (name === 'claude') await assert.rejects(run);
+        if (name === 'claude') assert.equal((await run()).message.is_error, true);
         else assert.equal((await run()).message.error.code, -32008);
       }
       await blocked([text('检查'), { type: 'image', url: 'data:image/png;base64,xyz' }]);

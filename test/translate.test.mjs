@@ -141,3 +141,101 @@ test('API settings and key are restricted to the configured translation backend'
   assert.equal(await t('Already English.', 'in'), 'Already English.');
   assert.equal(calls, 1);
 });
+
+test('a displayed multiplier stays attached to its version without relaxing other numbers', async () => {
+  const source = 'Rates: 0.1x by default, 0.05x for Ruby 2.4, 0.013x for Lime 2.8.';
+  const tokens = (s) => s.match(/⟦[^⟧]+⟧/g);
+  const t = model((s) => {
+    assert.doesNotMatch(s, /Ruby|Lime|0\.05|0\.013|2\.4|2\.8/);
+    const [base, a, x, b, y] = tokens(s);
+    return `费率默认为 ${base}，${x} 为 ${a}，${y} 为 ${b}。`;
+  });
+  assert.equal(await t(source, 'out'), '费率默认为 0.1x，Ruby 2.4 为 0.05x，Lime 2.8 为 0.013x。');
+  for (const bad of [
+    ([base, a, x, b, y]) => `费率 ${base}，${y} 为 ${a}，${x} 为 ${b}。`,
+    ([base, a, x, b, y]) => `费率 ${base}，${x}${a}，${y} 为 ${b}。`,
+    ([base, a, x, b]) => `费率 ${base}，${x} 为 ${a}，${x} 为 ${b}。`,
+  ])
+    await assert.rejects(model((s) => bad(tokens(s)))(source, 'out'), /placeholder/);
+  for (const plain of ['Between 2.4 and 2.8.', 'Allow 0.05x\nfor Ruby 2.4.', 'Check 0.05x | Ruby 2.4.'])
+    await assert.rejects(
+      model((s) => '检查 ' + tokens(s).reverse().join(' 和 '))(plain, 'out'),
+      /placeholder/
+    );
+  await assert.rejects(
+    model((s) => 'Check ' + tokens(s).reverse().join(' and '))('检查 0.05x for Ruby 2.4', 'in'),
+    /placeholder/
+  );
+});
+
+test('display measurements can follow Chinese word order within sentences and table cells', async () => {
+  const keys = (s) => s.match(/⟦[^⟧]+⟧/g);
+  const cases = [
+    [
+      'The index changed 11 times in 40 seconds.',
+      '索引在 40 秒内变化了 11 次。',
+      ([n, t]) => `索引在 ${t} 秒内变化了 ${n} 次。`,
+    ],
+    [
+      'The load was 30–34% on the 10-core M4.',
+      '这台 10-core M4 的负载为 30–34%。',
+      ([load, cores, m]) => `这台 ${cores} ${m} 的负载为 ${load}%。`,
+    ],
+    [
+      '| `worker` | 15–48% | 21 h in 2 days |',
+      '| `worker` | 15–48% | 2 天内 21 小时 |',
+      ([name, pct, h, d]) => `| ${name} | ${pct}% | ${d} 天内 ${h} 小时 |`,
+    ],
+    [
+      'The `poller` job runs every 15 seconds.',
+      '每 15 秒运行一次 `poller` 任务。',
+      ([job, n]) => `每 ${n} 秒运行一次 ${job} 任务。`,
+    ],
+    [
+      'It used 7 GB on this 16 GB Mac.',
+      '这台 16 GB Mac 上用了 7 GB。',
+      ([used, all]) => `这台 ${all} GB Mac 上用了 ${used} GB。`,
+    ],
+  ];
+  for (const [source, expected, render] of cases)
+    assert.equal(await model((s) => render(keys(s)))(source, 'out'), expected);
+  for (const source of [
+    'Used 7 GB. Available 16 GB.',
+    '| 7 GB | 16 GB |',
+    '7 errors\n16 jobs',
+    'Change from 7 to 16.',
+    'The file is `one` and 42.',
+    'Compare 7 versus 16.',
+    '7 times in https://example.net',
+    'Check 7 then\n```bash\necho test\n```',
+  ])
+    await assert.rejects(
+      model((s) => '检查 ' + keys(s).reverse().join(' 和 '))(source, 'out'),
+      /placeholder/
+    );
+  await assert.rejects(
+    model((s) => '耗时 ' + keys(s).reverse().join(''))('It took 5 hours in 7 days.', 'out'),
+    /placeholder/
+  );
+  await assert.rejects(
+    model((s) => 'Check ' + keys(s).reverse().join(' in '))('检查 7 天内 5 次变化', 'in'),
+    /placeholder/
+  );
+});
+
+test('independently valid paragraphs can repair a display from two incomplete translations', async () => {
+  let calls = 0;
+  const t = model(
+    (s) => {
+      const [a, b] = s.match(/⟦[^⟧]+⟧/g);
+      return ++calls === 1 ? `检查 ${a}。\n\n缺少名称。` : `缺少名称。\n\n保留 ${b}。`;
+    },
+    { ...local, context: true }
+  );
+  const text = 'Check `alpha`.\n\nKeep `beta`.';
+  const meta = { sessionId: 's', eventId: 'r' };
+  for (const replay of [false, true])
+    assert.equal(await t(text, 'out', { ...meta, replay }), '检查 `alpha`。\n\n保留 `beta`。');
+  assert.equal(calls, 2);
+  t.close();
+});

@@ -1,11 +1,28 @@
 // SPDX-License-Identifier: MIT
-import { delegatedPrefix } from './delegated.mjs';
+import { completionPrefix, delegatedPrefix, unavailableCompletion } from './delegated.mjs';
 import { randomUUID } from 'node:crypto';
 import { Batch, LocalReply } from './framing.mjs';
+import { PartialDisplayError } from './protect.mjs';
 
 const DEFAULT_FAILURE_TEXT = '[Translation failed]';
 const MAX_TURN_SESSIONS = 16;
 const UNSCOPED_SESSION = Symbol('unscoped');
+
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+// T3 supplies local screenshots as inline image blocks. Opaque image bytes
+// belong only to the selected Claude CLI, never to the text translator.
+function isInlineImage(block) {
+  const src = block.source;
+  if (block.type !== 'image' || !isPlainObject(src) || src.type !== 'base64' ||
+      !imageTypes.has(src.media_type) || typeof src.data !== 'string') return false;
+  const { data } = src;
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  return data.length > 0 && data.length % 4 === 0 &&
+    !/[^A-Za-z0-9+/]/.test(data.slice(0, data.length - padding)) &&
+    Object.keys(block).every((key) => key === 'type' || key === 'source') &&
+    Object.keys(src).every((key) => ['type', 'media_type', 'data'].includes(key));
+}
 
 const SYSTEM_TAG_NAMES = new Set([
   'system-reminder',
@@ -132,12 +149,13 @@ function isPassThroughUserEnvelope(msg) {
 /**
  * Creates a bidirectional message adapter for Claude Code CLI Agent SDK
  * stream-json traffic. Translates only ordinary user text, final assistant
- * text blocks, and successful result bodies.
+ * text blocks, explicitly marked public narration and successful result bodies.
  */
 export function createClaude({
   translate,
   failureText = DEFAULT_FAILURE_TEXT,
   directSuggestion = false,
+  sessionHint,
 } = {}) {
   let suggestion;
   const cancelSuggestion = () => suggestion?.abort();
@@ -155,6 +173,8 @@ export function createClaude({
   // Current process session announced by `system/init`. Used as fallback for
   // messages missing `session_id` until a conflicting top-level session appears.
   let initSessionId = undefined;
+  let awaitingResult = false;
+  const localSessionId = sessionHint || randomUUID();
   const hookId = translate.compact ? 'translation-compact-' + randomUUID() : null;
   let registered = false;
   let firstInput = true;
@@ -215,7 +235,9 @@ export function createClaude({
   }
 
   async function translateStrict(text, direction, sessionId) {
-    const prefix = delegatedPrefix(text);
+    const status = unavailableCompletion(text, failureText);
+    if (status) return translate(status, direction, {});
+    const prefix = delegatedPrefix(text) || completionPrefix(text);
     if (prefix) return prefix + (await translate(text.slice(prefix.length), direction, {}));
     if (/^\s*\[T3 Code:/i.test(text)) {
       if (/\p{Script=Han}/u.test(text)) throw Error('Unsupported machine frame');
@@ -231,15 +253,20 @@ export function createClaude({
     return result;
   }
 
-  async function translateOutputSafe(text, sessionId) {
+  async function translateOutputSafe(text, sessionId, narration = false) {
     try {
       const result = await translate(text, 'out', { sessionId });
-      if (typeof result !== 'string') {
-        return { text: failureText, ok: false };
+      if (typeof result !== 'string' || !result.trim() || result === failureText) {
+        return { text, ok: false };
       }
       return { text: result, ok: true };
-    } catch {
-      return { text: failureText, ok: false };
+    } catch (error) {
+      if (error instanceof PartialDisplayError)
+        return { text: error.display, ok: false, partial: true };
+      // Never promote a potentially sensitive reasoning block. Ordinary
+      // public replies are already intended for display, even on an outage.
+      if (narration && error?.message === 'possible secret') return { text: failureText, ok: false };
+      return { text, ok: false };
     }
   }
 
@@ -248,23 +275,17 @@ export function createClaude({
     if (!state || state.lastTopLevelAssistantBlocks.length === 0) return null;
 
     const blocks = state.lastTopLevelAssistantBlocks;
-    if (blocks.length === 1) {
-      const entry = blocks[0];
-      return entry.ok && entry.source === sourceText ? entry.translated : null;
-    }
-
-    const allOk = blocks.every((entry) => entry.ok);
-    if (allOk) {
-      for (const sep of ['\n\n', '\n', '']) {
-        if (blocks.map((entry) => entry.source).join(sep) === sourceText) {
-          return blocks.map((entry) => entry.translated).join(sep);
-        }
+    // Reuse the displayed answer for the matching terminal echo, including
+    // a fallback. Never retry an outage just because the SDK repeated text.
+    for (const sep of ['\n\n', '\n', '']) {
+      if (blocks.map((entry) => entry.source).join(sep) === sourceText) {
+        return blocks.map((entry) => entry.translated).join(sep);
       }
     }
 
     // Fallback: match the final text block of the last top-level assistant message.
     const last = blocks[blocks.length - 1];
-    if (last.ok && last.source === sourceText) {
+    if (last.source === sourceText) {
       return last.translated;
     }
 
@@ -327,6 +348,39 @@ export function createClaude({
     }
   }
 
+  async function displayNarration(msg) {
+    // Claude can encode a public progress update as a signed thinking block.
+    // Only the SDK's explicit narration indexes identify displayable text.
+    // Project a fresh display block, never attach a signature to translated
+    // text or add the update to the session transcript or final-result cache.
+    const indexes = msg.narration_block_indexes;
+    const content = msg.message.content;
+    if (
+      msg.thinking_display === 'summarized' &&
+      Array.isArray(indexes) &&
+      indexes.length > 0 &&
+      indexes.length <= content.length &&
+      new Set(indexes).size === indexes.length &&
+      indexes.every((i) => Number.isInteger(i) && i >= 0 && i < content.length &&
+        content[i]?.type === 'thinking' && typeof content[i].thinking === 'string' &&
+        content[i].thinking.trim())
+    ) {
+      const projected = content.slice();
+      for (const i of indexes) {
+        const { text } = await translateOutputSafe(content[i].thinking, undefined, true);
+        projected[i] = { type: 'text', text };
+      }
+      msg = { ...msg, message: { ...msg.message, content: projected } };
+      delete msg.narration_block_indexes;
+      if (!projected.some((block) => block?.type === 'thinking')) {
+        delete msg.thinking_display;
+        delete msg.thinking_duration_ms;
+      }
+    }
+
+    return msg;
+  }
+
   async function handleAssistant(msg) {
     if (!isPlainObject(msg.message) || !Array.isArray(msg.message.content)) {
       return msg;
@@ -364,15 +418,15 @@ export function createClaude({
       if (cacheKey !== null && turnState.assistantReplayCache.has(cacheKey)) {
         const cached = turnState.assistantReplayCache.get(cacheKey);
         block.text = cached;
-        currentTextEntries.push({ source, translated: cached, ok: true });
+        currentTextEntries.push({ source, translated: cached });
         continue;
       }
 
       const outcome = await translateOutputSafe(source, sessionId);
       block.text = outcome.text;
-      currentTextEntries.push({ source, translated: outcome.text, ok: outcome.ok });
+      currentTextEntries.push({ source, translated: outcome.text });
 
-      if (outcome.ok && cacheKey !== null && turnState.epoch === startEpoch) {
+      if (cacheKey !== null && turnState.epoch === startEpoch) {
         if (turnState.assistantReplayCache.size >= 128) {
           turnState.assistantReplayCache.delete(turnState.assistantReplayCache.keys().next().value);
         }
@@ -384,7 +438,7 @@ export function createClaude({
       turnState.lastTopLevelAssistantBlocks = currentTextEntries;
     }
 
-    return msg;
+    return displayNarration(msg);
   }
 
   async function handleResult(msg) {
@@ -393,6 +447,7 @@ export function createClaude({
     const sessionId = resolveSessionId(msg);
     const sessionKey = isSubagent ? undefined : (sessionId ?? UNSCOPED_SESSION);
     const isSuccessResult = (msg.subtype === undefined || msg.subtype === 'success') && msg.is_error !== true;
+    if (isTopLevel && msg.origin?.kind !== 'task-notification') awaitingResult = false;
 
     if (isSuccessResult && typeof msg.result === 'string' && msg.result.trim() !== '') {
       const cached = isTopLevel ? lookupResultCache(sessionKey, msg.result) : null;
@@ -476,7 +531,7 @@ export function createClaude({
         if (!isPlainObject(block)) {
           throw new Error('Refusing to translate user message with invalid content block');
         }
-        if (block.type === 'tool_result') {
+        if (block.type === 'tool_result' || isInlineImage(block)) {
           continue;
         }
         if (block.type !== 'text') {
@@ -533,6 +588,30 @@ export function createClaude({
     throw new Error('Refusing to translate user message with unsupported content shape');
   }
 
+  function rejectInput(msg, reason) {
+    if (msg?.type !== 'user' || isPassThroughUserEnvelope(msg)) throw Error('input blocked');
+    const session_id = readSessionId(msg) ?? initSessionId ?? localSessionId;
+    const uuid = randomUUID();
+    const prompt = typeof msg.uuid === 'string' && msg.uuid ? msg.uuid : null;
+    // T3 steers an existing turn using the same input stream. Never emit
+    // a terminal result for a rejected steer and end the active task.
+    if (awaitingResult && prompt) {
+      return new LocalReply({
+        type: 'command_lifecycle', command_uuid: prompt, state: 'refused', uuid, session_id,
+      });
+    }
+    // The SDK correlates results with the original prompt UUID. Keep this
+    // response local: no fake request, no model cost, no history commit.
+    return new LocalReply({
+      type: 'result', subtype: 'error_during_execution', is_error: true,
+      errors: [reason], session_id, uuid,
+      ...(prompt ? { user_message_uuid: prompt, user_message_uuids: [prompt] } : {}),
+      duration_ms: 0, duration_api_ms: 0, num_turns: 0, total_cost_usd: 0,
+      stop_reason: null, permission_denials: [], modelUsage: {},
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+    });
+  }
+
   async function input(msg) {
     // Register an SDK observer for this process only. Keep all other hooks
     // intact. No files in Claude's configuration are changed.
@@ -547,15 +626,21 @@ export function createClaude({
       }
       return msg;
     }
+    const wasFirst = firstInput;
+    const staged = unbound;
     try {
       if (msg?.type === 'user' && !isPassThroughUserEnvelope(msg)) {
         cancelSuggestion();
-        if (translate.stageClaude)
-          return await translate.stageClaude(readSessionId(msg) ?? initSessionId, () => translateInput(msg));
+        const value = translate.stageClaude
+          ? await translate.stageClaude(readSessionId(msg) ?? initSessionId, () => translateInput(msg))
+          : await translateInput(msg);
+        awaitingResult = true;
+        return value;
       }
       return await translateInput(msg);
     } catch (error) {
-      unbound = null;
+      firstInput = wasFirst;
+      unbound = staged;
       throw error;
     }
   }
@@ -627,5 +712,5 @@ export function createClaude({
     }
   }
 
-  return { input, output, close: cancelSuggestion };
+  return { input, output, rejectInput, close: cancelSuggestion };
 }

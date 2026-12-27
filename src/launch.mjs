@@ -49,7 +49,9 @@ export async function executablePath(config, provider) {
 
 export function createAdapter(provider, settings, fetchImpl) {
   const translate = makeTranslator({ ...settings, provider }, fetchImpl);
-  const raw = adapters[provider]({ translate, failureText, directSuggestion: settings.directSuggestion });
+  const raw = adapters[provider]({
+    translate, failureText, directSuggestion: settings.directSuggestion, sessionHint: settings.sessionHint,
+  });
   const adapter = provider === 'antigravity' ? groupChunks(raw) : raw;
   // Keep original text and user echoes provisional until the CLI accepts the RPC.
   // ACP responds at the end of the turn. Flush its streamed output before settling.
@@ -74,14 +76,16 @@ export function createAdapter(provider, settings, fetchImpl) {
         pending.set(msg.id, { scope, draft, save, method: msg.method });
         return result;
       } catch (error) {
-        if (provider === 'claude' || msg.id == null) throw new Error('input blocked');
         const review = error instanceof ReviewError;
+        const reason = review ? '未发送：无法确认译文保留了操作范围和授权限制。请重新表述。' : blocked;
+        if (provider === 'claude') return raw.rejectInput(msg, reason);
+        if (msg.id == null) throw new Error('input blocked');
         return new LocalReply({
           ...(msg.jsonrpc === '2.0' ? { jsonrpc: '2.0' } : {}),
           id: msg.id,
           error: {
             code: review ? -32009 : -32008,
-            message: review ? '未发送：无法确认译文保留了操作范围和授权限制。请重新表述。' : blocked,
+            message: reason,
           },
         });
       }
@@ -145,6 +149,10 @@ export async function launch(provider) {
       mode === 'chat'
         ? async () => {
             const settings = await translationConfig(config.translator);
+            if (provider === 'claude') {
+              const i = args.findIndex((arg) => arg === '--session-id' || arg === '--resume');
+              if (i >= 0 && /^[0-9a-f-]{36}$/i.test(args[i + 1])) settings.sessionHint = args[i + 1];
+            }
             const translated =
               provider === 'claude' && settings.suggestions === 'direct' && settings.context
                 ? claudeSuggestionArgs(args)

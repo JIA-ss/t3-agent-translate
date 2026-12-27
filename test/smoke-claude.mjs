@@ -5,6 +5,11 @@ import assert from 'node:assert/strict';
 import { loopback, completion } from './loopback.mjs';
 
 const command = process.env.CLAUDE_BIN || execFileSync('which', ['claude'], { encoding: 'utf8' }).trim();
+const status =
+  'Delegated task "Demo · Report" [completed] in child thread thread:delegated-task:command%3Amcp%3Afixture%3Adelegate-task%3Aabc1234 (…1234):\n【译文暂不可用，请稍后重试】';
+// A synthetic single-pixel PNG. Only the local model fixture may see it.
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const original = 'Original reply during a translation outage.';
 const chat = [
   ['描述一只风筝', 'Describe a kite.', 'The kite is blue.', '风筝是蓝色的。'],
   [
@@ -13,12 +18,15 @@ const chat = [
     'The kite is green.',
     '风筝是绿色的。',
   ],
+  [status, '[Child reply translation unavailable.]', 'The report is saved.', '报告已保存。'],
   [
     '还有什么变化？',
     'What else changed?',
     'I removed the blue-stripe pattern from `kite.svg`.',
     '我从 `kite.svg` 中移除了 blue-stripe 图案。',
   ],
+  ['查看图片', 'Describe this picture.', original, original],
+  ['再说一次', 'Repeat it.', 'The service recovered.', '服务已恢复。'],
 ];
 const dict = new Map(
   chat.flatMap(([zh, en, reply, display]) => [
@@ -78,7 +86,7 @@ const api = await loopback({
         const [pattern, file] = last.match(/⟦[^⟧]+⟧/g) ?? [];
         return completion(res, `我从 ${file} 中移除了 ${pattern} 图案。`);
       }
-      if (!dict.has(last)) {
+      if (!dict.has(last) || last === original) {
         res.writeHead(503);
         res.end();
         return;
@@ -129,36 +137,60 @@ const api = await loopback({
   },
 });
 try {
+  const uuid = 'fb36221c-f5b9-49a6-8573-2c9ee7fab8c8';
+  api.send({ type: 'user', uuid, message: { role: 'user', content: '模拟翻译中断' } });
+  const failure = await api.receive((e) => e.type === 'result');
+  assert.equal(failure.is_error, true);
+  assert.deepEqual(failure.user_message_uuids, [uuid]);
+  assert.match(failure.errors[0], /未发送/);
+  assert.equal(model.length, 0);
   for (const [i, [q, en, reply, zh]] of chat.entries()) {
+    const content = [{ type: 'text', text: q }];
+    if (reply === original)
+      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } });
     api.send({
       type: 'user',
       session_id: '',
-      message: { role: 'user', content: [{ type: 'text', text: q }] },
+      message: { role: 'user', content },
       parent_tool_use_id: null,
     });
     const result = await api.receive((e) => e.type === 'result');
     assert.ok(!result.is_error, 'Claude CLI returned an error');
     assert.equal(result.result, zh);
-    const draft = await api.receive((e) => e.type === 'prompt_suggestion');
-    assert.equal(draft.suggestion, '它的尾巴是什么样的？');
-    assert.equal(draft.session_id, result.session_id);
+    // A fallback is deliberately absent from translation history, so there
+    // is no validated assistant turn to use for a follow-up suggestion.
+    if (reply !== original) {
+      const draft = await api.receive((e) => e.type === 'prompt_suggestion');
+      assert.equal(draft.suggestion, '它的尾巴是什么样的？');
+      assert.equal(draft.session_id, result.session_id);
+    }
     assert.equal(model.length, i + 1);
     assert.ok(model[i].fixture && model[i].input.includes(en) && !model[i].input.includes(q));
-    assert.ok(!JSON.stringify(api.events).includes(reply));
+    if (reply === original) {
+      assert.ok(model[i].input.includes('"type":"image"'));
+      assert.ok(model[i].input.includes(png));
+    } else assert.ok(!JSON.stringify(api.events).includes(reply));
     assert.ok(api.events.some((e) => e.type === 'assistant' && e.message.content.some((c) => c.text === zh)));
   }
   assert.ok(
     requests.some((m) => m.some((x) => x.content === chat[0][0]) && m.some((x) => x.content === chat[0][2]))
   );
   assert.equal(reviews.length, 1);
-  assert.equal(drafts.length, chat.length);
+  assert.equal(drafts.length, chat.length - 1);
   assert.equal(model.length, chat.length);
   assert.equal(requests.length, chat.length * 2);
+  assert.ok(!JSON.stringify([requests, drafts, reviews]).includes(png));
+  assert.ok(!JSON.stringify(model).includes('模拟翻译中断'));
+  assert.equal(requests.filter((m) => m.at(-1).content.endsWith(original)).length, 1);
+  assert.doesNotMatch(
+    JSON.stringify([requests, drafts, reviews]),
+    /delegated-task|暂不可用|translation unavailable/
+  );
   assert.doesNotMatch(JSON.stringify([requests, drafts]), /kite\.svg|blue-stripe/);
   assert.doesNotMatch(JSON.stringify([requests, drafts, model]), /它的尾巴/);
   assert.ok(model.every((x) => x.stream));
   console.log(
-    'Claude Code loopback verified three turns, reordered literals, final/stream text, history, suggestions and a guarded input.'
+    'Claude Code loopback verified six turns, image isolation, original fallback, recovery, a delegated failure status, reordered literals, final/stream text, history, suggestions and a guarded input.'
   );
 } catch (error) {
   console.error('Only local diagnostics:', {

@@ -265,3 +265,24 @@ test('unseen replay is translated once in isolation and kept out of live history
   assert.equal(a.calls[1].messages.length, 2);
   assert.doesNotMatch(JSON.stringify(a.calls[2]), /Ready|就绪/);
 });
+
+test('display rate pairs replay by key after reopening without exposing rates or product names', async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), 'translate-rate-pairs-'));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const text = 'The factor is 0.05x for Ruby 2.4.';
+  const meta = { ...yes, eventId: 'rate' };
+  const test = fixture({ stateDir }, ({ last }) => {
+    const [factor, product] = last.match(/⟦[^⟧]+⟧/g);
+    return `${product} 的倍率是 ${factor}。`;
+  });
+  const expected = 'Ruby 2.4 的倍率是 0.05x。';
+  assert.equal(await test.translate(text, 'out', meta), expected);
+  test.translate.close();
+  const next = fixture({ stateDir });
+  assert.equal(await next.translate(text, 'out', { ...meta, replay: true }), expected);
+  assert.equal(next.calls.length, 0);
+  next.translate.close();
+  assert.doesNotMatch(JSON.stringify(test.calls), /Ruby|0\.05x|2\.4/);
+  for (const file of await readdir(stateDir))
+    assert.doesNotMatch((await readFile(join(stateDir, file))).toString(), /Ruby|0\.05x|2\.4/);
+});

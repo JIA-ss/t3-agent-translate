@@ -126,7 +126,7 @@ describe('input translation and rejection', () => {
     assert.equal(msg.message.content, '你好');
   });
 
-  it('rejects user messages containing image, document, or unknown attachment blocks', async () => {
+  it('rejects user messages containing malformed image, document, or unknown attachment blocks', async () => {
     const { translate, calls } = makeRecorder((text) => `EN:${text}`);
     const adapter = createClaude({ translate, failureText: '[ERR]' });
 
@@ -522,7 +522,7 @@ describe('output translation, partial hiding, thinking, tools, and deduplication
     assert.equal(calls.length, 2);
   });
 
-  it('replaces failed assistant or result translations with failureText and retries on next occurrence', async () => {
+  it('preserves the original reply and its final echo without retrying the same failure', async () => {
     const { translate, calls } = makeRecorder((text, _dir, count) => {
       if (count === 1) throw new Error('upstream timeout');
       return `ZH:${text}`;
@@ -543,21 +543,21 @@ describe('output translation, partial hiding, thinking, tools, and deduplication
     });
 
     assert.equal(out1.message.content[0].thinking, 'Do not translate');
-    assert.equal(out1.message.content[1].text, '[翻译失败]');
+    assert.equal(out1.message.content[1].text, 'Summary line');
     assert.equal(out1.message.content[2].name, 'Bash');
 
-    // Failed translation is not cached, so result retries and succeeds.
+    // The result echoes the same reply and must not change the display.
     const out2 = await adapter.output({
       type: 'result',
       subtype: 'success',
       is_error: false,
       result: 'Summary line',
     });
-    assert.equal(out2.result, 'ZH:Summary line');
-    assert.equal(calls.length, 2);
+    assert.equal(out2.result, 'Summary line');
+    assert.equal(calls.length, 1);
   });
 
-  it('replaces result with failureText when result translation throws or returns non-string', async () => {
+  it('preserves the original result for a non-string translation', async () => {
     const adapter = createClaude({
       translate: async () => 404,
       failureText: '[FAIL]',
@@ -569,7 +569,7 @@ describe('output translation, partial hiding, thinking, tools, and deduplication
       is_error: false,
       result: 'Done.',
     });
-    assert.equal(out.result, '[FAIL]');
+    assert.equal(out.result, 'Done.');
   });
 
   it('does not translate error results, auth status, system events, tool results, or control approvals', async () => {

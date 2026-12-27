@@ -26,10 +26,11 @@
 //     buffer across chunks to merge mid-word/mid-sentence boundaries or parse
 //     multi-chunk fenced code blocks; callers should ensure `translate` preserves
 //     inline code, paths, and identifiers.
-//   - Never leaks untranslated assistant English when `translate` fails or
-//     returns an invalid value: emits `failureText` once for the failing chunk
-//     (suppressing subsequent chunks of the same failed message stream until a
-//     replay, upsert replacement, or turn boundary resets it).
+//   - When `translate` fails (throws or returns an empty/non-string value) for
+//     assistant output, falls back to the original text verbatim (preserving
+//     whitespace and formatting), skips caching the failed segment so later
+//     replays/upserts can retry, and continues emitting subsequent chunks in
+//     order without suppression or duplication.
 //   - Tracks ACP v1/v2 `compaction_update` and `compaction_summary_chunk`
 //     notifications per `(sessionId, compactionId)` and invokes
 //     `translate.compact?.(sessionId, { eventId, summary })` once per live
@@ -331,7 +332,6 @@ function createMessageState() {
     rawStream: '',
     translatedStream: '',
     streamCanReplayMerged: true,
-    failed: false,
     epoch: 0,
   };
 }
@@ -391,7 +391,6 @@ function resetStreamState(msgState) {
   msgState.rawStream = '';
   msgState.translatedStream = '';
   msgState.streamCanReplayMerged = true;
-  msgState.failed = false;
 }
 
 function resetTurnState(msgState) {
@@ -635,7 +634,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         }
         return { ok: true, text: result.trim() };
       } catch {
-        return { ok: false, text: failureText };
+        return { ok: false, text: core };
       }
     }
 
@@ -659,7 +658,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       }
       return { ok: true, text: translated };
     } catch {
-      return { ok: false, text: failureText };
+      return { ok: false, text: core };
     } finally {
       if (msgState.inFlight.get(inFlightKey) === pending) {
         msgState.inFlight.delete(inFlightKey);
@@ -672,16 +671,17 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     const startEpoch = msgState.epoch;
 
     if (typeof rawText !== 'string') {
-      msgState.streamCanReplayMerged = false;
-      msgState.failed = true;
-      return failureText;
+      if (msgState.epoch === startEpoch) {
+        msgState.streamCanReplayMerged = false;
+      }
+      return rawText;
     }
 
     if (rawText.trim().length === 0) {
-      if (isChunk && useCache) {
+      if (isChunk && useCache && msgState.epoch === startEpoch && msgState.streamCanReplayMerged) {
         msgState.rawStream += rawText;
         msgState.translatedStream += rawText;
-        if (msgState.streamCanReplayMerged && msgState.rawStream.length > 0) {
+        if (msgState.rawStream.length > 0) {
           lruSet(
             msgState.mergedCache,
             msgState.rawStream,
@@ -698,17 +698,16 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     if (!res.ok) {
       if (msgState.epoch === startEpoch) {
         msgState.streamCanReplayMerged = false;
-        msgState.failed = true;
       }
-      return failureText;
+      return rawText;
     }
 
     const fullTranslated = lead + res.text + trail;
-    if (isChunk && useCache && msgState.epoch === startEpoch) {
+    if (isChunk && useCache && msgState.epoch === startEpoch && msgState.streamCanReplayMerged) {
       if (msgState.rawStream.length + rawText.length > 32000) resetStreamState(msgState);
       msgState.rawStream += rawText;
       msgState.translatedStream += fullTranslated;
-      if (msgState.streamCanReplayMerged && msgState.rawStream.length > 0) {
+      if (msgState.rawStream.length > 0) {
         lruSet(
           msgState.mergedCache,
           msgState.rawStream,
@@ -851,12 +850,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         return msg;
       }
       if (content.type !== 'text') {
-        if (msgState.failed) return null;
         return msg;
-      }
-
-      if (msgState.failed) {
-        return null;
       }
 
       if (useCache && typeof content.text === 'string') {
@@ -903,7 +897,6 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     ) {
       const mergedHit = lruGet(msgState.mergedCache, update.content[0].text);
       if (mergedHit !== undefined) {
-        msgState.failed = false;
         update.content[0].text = mergedHit;
         return msg;
       }
@@ -912,26 +905,18 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     // An upsert replaces previously accumulated message content.
     resetTurnState(msgState);
 
-    let failedAny = false;
     for (let i = 0; i < update.content.length; i += 1) {
       const block = update.content[i];
       if (!isPlainObject(block) || block.type !== 'text') {
         continue;
       }
-      const prevFailed = msgState.failed;
       block.text = await translateOutputTextBlock(msgState, block.text, {
         isChunk: false,
         sessionId,
         replay,
       });
-      if (msgState.failed && !prevFailed) {
-        failedAny = true;
-      }
     }
 
-    if (failedAny) {
-      msgState.failed = true;
-    }
     return msg;
   }
 

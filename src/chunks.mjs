@@ -8,12 +8,25 @@ export function groupChunks(adapter) {
     if (!pending) return null;
     const msg = pending;
     pending = null;
-    return adapter.output(msg);
+    const original = msg.params.update.content.text;
+    try {
+      const out = await adapter.output(msg);
+      if (out?.params?.update?.content?.type === 'text') {
+        const text = out.params.update.content.text;
+        if (typeof text !== 'string' || (original.trim().length > 0 && text.trim().length === 0)) {
+          out.params.update.content.text = original;
+        }
+      }
+      return out;
+    } catch {
+      msg.params.update.content.text = original;
+      return msg;
+    }
   }
   return {
     input: adapter.input,
     async output(msg) {
-      const update = msg.method === 'session/update' ? msg.params?.update : null;
+      const update = msg?.method === 'session/update' ? msg.params?.update : null;
       const isText =
         update?.sessionUpdate === 'agent_message_chunk' &&
         update.content?.type === 'text' &&

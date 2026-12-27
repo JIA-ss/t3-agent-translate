@@ -13,3 +13,22 @@ export function delegatedPrefix(text) {
     throw new Error('Nested machine frame');
   return prefix;
 }
+
+// T3 forwards the child's displayed final answer as a new user envelope.
+// Never interpret the wrapper's own failure marker as a request to retry.
+// Match the complete envelope, including the one-line, non-Han title. Any
+// additional prose (including restrictions) still takes the normal path.
+const completion =
+  /^Delegated task "[A-Za-z0-9 ._:/()·+-]{1,200}" \[completed\] in child thread thread:delegated-task:[A-Za-z0-9%._:-]{1,1024} \(…[a-f0-9]{4}\):\r?\n/u;
+
+export function unavailableCompletion(text, marker) {
+  if (!marker || !text.endsWith(marker)) return null;
+  const header = text.slice(0, -marker.length);
+  return completionPrefix(text) === header && header ? header + '[Child reply translation unavailable.]' : null;
+}
+
+// Keep the sender metadata verbatim. The body still goes through all input
+// checks. No permission or trust decision depends on a textual prefix.
+export function completionPrefix(text) {
+  return completion.exec(text)?.[0] ?? '';
+}

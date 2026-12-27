@@ -83,9 +83,9 @@ test('interleaved streaming paragraphs and final items never leak English or dup
   assert.equal(whole.params.item.text, '你好\n\n世界');
   assert.equal((await a.output(finish('World', 'j'))).params.item.text, '世界');
 });
-test('output failure has only a local error, history is translated on replay', async () => {
+test('output failure falls back to original text, history retries translation on replay', async () => {
   const a = setup();
-  assert.equal((await a.output(finish('FAIL'))).params.item.text, '【失败】');
+  assert.equal((await a.output(finish('FAIL'))).params.item.text, 'FAIL');
   await a.input({ method: 'thread/resume', id: 15, params: { threadId: 't' } });
   const r = await a.output({
     id: 15,

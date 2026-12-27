@@ -91,9 +91,13 @@ for (const [provider, args] of cases) {
     const api = await peer(t, provider, args);
     api.send(input(provider, '模拟故障'));
     if (provider === 'claude') {
-      const [code] = await api.closed;
-      assert.notEqual(code, 0);
-      assert.notEqual(code, 71);
+      const error = await api.receive((m) => m.type === 'result');
+      assert.equal(error.is_error, true);
+      assert.equal(error.num_turns, 0);
+      assert.match(error.errors[0], /未发送/);
+      assert.doesNotMatch(JSON.stringify(error), /模拟故障|synthetic-key|failure details/);
+      api.send(input(provider, q));
+      assert.equal(await reply(api, provider), answer);
     } else {
       const r = await api.receive((m) => m.id === 9);
       assert.equal(r.error.code, -32008);
@@ -102,10 +106,43 @@ for (const [provider, args] of cases) {
     }
     assert.doesNotMatch(api.stderr(), /failure details|模拟故障|synthetic-key/);
   });
-  test(provider + ' does not fall back to English on output errors', async (t) => {
+  test(provider + ' keeps original model replies on translator outages', async (t) => {
     const api = await peer(t, provider, args, { outputOff: true });
     api.send(input(provider, q));
-    assert.match(await reply(api, provider), /译文暂不可用/);
-    assert.doesNotMatch(JSON.stringify(api.events), /Tests pass/);
+    assert.equal(await reply(api, provider), 'Tests passed.');
+    assert.doesNotMatch(JSON.stringify(api.events), /译文暂不可用|failure details/);
   });
 }
+
+test('Claude keeps the parent process alive after a child display failure and translates public progress', async (t) => {
+  const calls = [];
+  const api = await loopback({
+    provider: 'claude',
+    command,
+    args: cases.find(([name]) => name === 'claude')[1],
+    env: { TEST_COMPLETION: '1' },
+    context: { compaction: 'follow' },
+    handle: (_, body, res) => {
+      if (body.max_tokens === 16) return completion(res, 'MATCH');
+      const text = body.messages.at(-1).content.split('\n').at(-1);
+      calls.push(text);
+      const responses = {
+        'Checking progress.': '正在检查进度。',
+        'Tests passed.': answer,
+        [q]: 'Only inspect the tests.',
+      };
+      completion(res, responses[text] ?? 'Translation temporarily unavailable.');
+    },
+  });
+  t.after(() => api.close());
+  const header = 'Delegated task "Demo · Report" [completed] in child thread thread:delegated-task:command%3Amcp%3Afixture%3Adelegate-task%3Aabc1234 (…1234):\n';
+  api.send(input('claude', header + '【译文暂不可用，请稍后重试】'));
+  const progress = await api.receive((m) => m.type === 'assistant');
+  assert.deepEqual(progress.message.content, [{type:'text',text:'正在检查进度。'}]);
+  assert.equal(await reply(api,'claude'),answer);
+  api.send(input('claude',q));
+  assert.equal(await reply(api,'claude'),answer);
+  assert.deepEqual(calls,['Checking progress.', 'Tests passed.', q, 'Tests passed.']);
+  assert.doesNotMatch(JSON.stringify(api.events),/Checking progress|private-signature|Tests passed|译文暂不可用/);
+  assert.equal(api.stderr(),'');
+});
