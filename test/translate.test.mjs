@@ -239,3 +239,31 @@ test('independently valid paragraphs can repair a display from two incomplete tr
   assert.equal(calls, 2);
   t.close();
 });
+test('bare paths and URLs end at Chinese prose, and keep ordinary punctuation', () => {
+  for (const [text, literal] of [
+    ['目录 /Users/a/autopilot；代码在上级', '/Users/a/autopilot'],
+    ['打开 https://example.org/capacity/（每个分组）', 'https://example.org/capacity/'],
+    ['见 [https://example.org/4](https://example.org/4)（专业版）', 'https://example.org/4'],
+    ['文件 /tmp/a.json,每条都有依据', '/tmp/a.json'],
+    ['打开 https://example.org/a,b?c=1,2 查看', 'https://example.org/a,b?c=1,2'],
+    ['路由 /app/[id]/page 查看', '/app/[id]/page'],
+  ]) {
+    const { originals, masked, restore } = protect(text);
+    assert.ok(originals.some((e) => e.literal === literal), text);
+    assert.ok(originals.every((e) => !/\p{Script=Han}/u.test(e.literal)), text);
+    assert.equal(restore(masked), text);
+  }
+});
+test('the deadline grows with message length and stays bounded', async (t) => {
+  const deadlines = [];
+  const original = AbortSignal.timeout;
+  t.after(() => (AbortSignal.timeout = original));
+  AbortSignal.timeout = (ms) => (deadlines.push(ms), original.call(AbortSignal, ms));
+  const translate = model(async () => '译文。');
+  await translate('Hello there.', 'out');
+  await translate('word '.repeat(1600), 'out');
+  await translate('word '.repeat(6000), 'out');
+  assert.ok(deadlines[0] < 12200);
+  assert.ok(deadlines[1] > 40000 && deadlines[1] < 60000);
+  assert.equal(deadlines[2], 60000);
+});

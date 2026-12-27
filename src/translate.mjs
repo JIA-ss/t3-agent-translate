@@ -58,7 +58,10 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         (u) => {
           metering = u;
         },
-        signal
+        signal,
+        // Long reports need more time than a chat message. Compaction holds a
+        // claim with a fixed lifetime, so its deadline must not grow.
+        kind === 'summary' ? timeoutMs : Math.min(60000, timeoutMs + messages.at(-1).content.length * 4)
       );
       ok = true;
       return content;
@@ -76,7 +79,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       }
     }
   }
-  async function send(messages, options, observe, signal) {
+  async function send(messages, options, observe, signal, deadline) {
     const body = {
       model,
       stream: false,
@@ -92,7 +95,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         body: JSON.stringify(body),
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(Math.min(timeoutMs, 5000))])
-          : AbortSignal.timeout(timeoutMs),
+          : AbortSignal.timeout(deadline),
       }),
       observe
     );
@@ -102,8 +105,9 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   }
   async function run(text, dir, tx, meta = {}) {
     const inbound = dir === 'in';
-    if (!['in', 'out'].includes(dir) || typeof text !== 'string' || text.length > 32000)
+    if (!['in', 'out'].includes(dir) || typeof text !== 'string')
       throw new Error('invalid text');
+    if (text.length > 32000) throw new Error('text too long');
     if (!text.trim()) return text;
     if (secrets.test(text)) throw new Error('possible secret');
     if (/data:(?:image|audio|video)\/|data:[^,\n]*;base64,/i.test(text))

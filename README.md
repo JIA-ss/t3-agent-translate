@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.2">v0.4.2</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.3">v0.4.3</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## One conversation, two languages
@@ -216,6 +216,7 @@ All three adapters use the same context engine. Put the following field inside `
 ## Security and limitations
 
 - Translation is opt-in. There is no default cloud key and no fallback service. Inbound translation errors, malformed placeholders and unsupported prompt attachments block the translated turn. Codex and ACP return a local RPC error. Claude reports a local error for a blocked prompt. A rejected steer with a prompt identifier uses a refusal event to avoid ending an active task. Retry only after checking the session.
+- In Claude Code sessions, T3 delegated-task reports are recognised for every final status, including several reports in one message. Task metadata stays local. If a report cannot be translated safely, Claude receives T3's own `task_status` pointer to the result instead of losing the notification. Reading that result uses a tool, so its text is outside the translation contract and may be Chinese. A Chinese task title is left out.
 - If public reply translation fails, the original text remains visible. Claude can combine independently validated paragraphs from the existing retry. A paragraph that still fails is shown in its original language. Only fully validated translations enter history. A matching Claude result repeats the displayed answer without a second round of calls. Codex buffers deltas to paragraph or item completion. ACP groups adjacent text fragments. Claude waits for complete assistant text. Additional latency, different token counts and provider-visible differences are possible. Frame handling is ordered, so slow translations can also delay other messages on a shared CLI.
 - Conversation context is opt-in. Only an explicit state directory enables disk persistence. T3, the agent and the translation provider have their own retention policies. Historical text may be translated again during replay. Only ordinary chat messages are covered, and model history managed by the CLI remains separate from the displayed translation. Cross-provider handoffs may include displayed text.
 - Code fences, inline code, paths, URLs and numbers receive best-effort placeholder protection. Both placeholders and language checks can reject legitimate input. Inputs containing recognized secrets are rejected. The original text of a public reply may still be visible on screen, including any secrets the agent printed. This is not comprehensive redaction. Do not paste secrets. Unsupported media or embedded context may require using an unwrapped session. A trusted translator is important because its words can affect what the agent does.

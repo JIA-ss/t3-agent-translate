@@ -3,8 +3,9 @@ import { randomBytes } from 'node:crypto';
 
 // One scan: never wrap earlier tokens in new tokens. Protect literal values,
 // not every string that might be code. This is not a general DLP filter.
+// A bare path or URL ends at Chinese punctuation, so adjacent prose is translated.
 const literals =
-  /(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\r?\n|$)|`[^`\n]+`|[$@][a-zA-Z][\w./-]*|(?<=\]\()(?:https?:\/\/|[a-zA-Z]:\\|\.{0,2}\/|~\/)(?:[^\s()<>\x60]|\([^()\s]*\))+(?=\))|https?:\/\/[^\s<>"'`，。！？]+|(?:[a-zA-Z]:\\|(?:^|(?<=[\s(]))(?:\.{1,2}\/|~\/|\/))[^\s"'`<>，。！？]+|<\/?[A-Za-z][^<>]*?>|[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|(?<![\w])(?:--[a-zA-Z][\w-]*|[a-zA-Z0-9]+(?:[_.:/-][\w.-]+)+)(?![\w])|[0-9]+(?:[.,][0-9]+)*/gm;
+  /(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\r?\n|$)|`[^`\n]+`|[$@][a-zA-Z][\w./-]*|(?<=\]\()(?:https?:\/\/|[a-zA-Z]:\\|\.{0,2}\/|~\/)(?:[^\s()<>\x60]|\([^()\s]*\))+(?=\))|https?:\/\/(?:[^\s<>"'`\],，。！？；：、（）【】「」《》“”]|,(?![\u3400-\u9fff]))+|(?:[a-zA-Z]:\\|(?:^|(?<=[\s(]))(?:\.{1,2}\/|~\/|\/))(?:[^\s"'`<>,，。！？；：、（）【】「」《》“”]|,(?![\u3400-\u9fff]))+|<\/?[A-Za-z][^<>]*?>|[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|(?<![\w])(?:--[a-zA-Z][\w-]*|[a-zA-Z0-9]+(?:[_.:/-][\w.-]+)+)(?![\w])|[0-9]+(?:[.,][0-9]+)*/gm;
 const marker = /⟦[^⟦⟧\n]*⟧/g;
 // Allow Chinese word order within one run of display prose. A list,
 // direction, file path, table cell or sentence boundary ends the run.

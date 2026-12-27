@@ -17,6 +17,14 @@ const bins = ['t3-codex-translate.mjs', 't3-claude-translate.mjs', 'agy', 'docto
   fileURLToPath(new URL('../bin/' + file, import.meta.url))
 );
 const blocked = '未发送：翻译失败或消息包含不支持的内容。请检查翻译服务、附件和代码块。';
+// Name the cause without quoting any part of the message.
+const reasons = {
+  'possible secret': '未发送：消息里疑似包含密钥或密码，为避免发给翻译服务已拦截。请把它存到本机文件，再告诉我文件路径。',
+  'protected text contains Han characters': '未发送：代码、路径或链接里包含中文，无法安全翻译。请去掉反引号，或把这段内容存到文件后发送路径。',
+  'incomplete fence': '未发送：代码块没有正确结束。请补全 ``` 后重试。',
+  'embedded media unsupported': '未发送：消息正文里包含内嵌媒体数据。请改用附件发送。',
+  'text too long': '未发送：单条消息超过 32000 个字符。请分段发送，或存到文件后发送路径。',
+};
 
 export function invocation(provider, args) {
   const has = (flag, value) =>
@@ -77,7 +85,7 @@ export function createAdapter(provider, settings, fetchImpl) {
         return result;
       } catch (error) {
         const review = error instanceof ReviewError;
-        const reason = review ? '未发送：无法确认译文保留了操作范围和授权限制。请重新表述。' : blocked;
+        const reason = review ? '未发送：无法确认译文保留了操作范围和授权限制。请重新表述。' : (reasons[error?.message] ?? blocked);
         if (provider === 'claude') return raw.rejectInput(msg, reason);
         if (msg.id == null) throw new Error('input blocked');
         return new LocalReply({

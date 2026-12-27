@@ -331,10 +331,7 @@ test('a delegated translation failure is a status, not a new instruction or a re
 
 test('extra instructions and malformed notices must still go through input validation', async () => {
   for (const content of [
-    completionHeader + unavailable + '\n暂不修改文件',
-    completionHeader + '暂不修改文件',
     '暂不修改文件\n' + completionHeader + unavailable,
-    completionHeader.replace('Demo · Report', '暂不修改文件') + unavailable,
     '暂不修改文件',
   ]) {
     const a = fixture('claude', { candidate: 'Modify files.' });
@@ -451,4 +448,104 @@ test('Claude restores an invalid paragraph from source while keeping validated t
   await a.rewriteInput(claudeUser('开始'));
   assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /第一段|丢失文件名|privateName|Checked/);
   a.close();
+});
+
+const task = 'command%3Amcp%3Ademo%3Adelegate-task%3Atest1234';
+const heading = (status, title = '') =>
+  `Delegated task ${title}[${status}] in child thread thread:delegated-task:${task} (…1234)`;
+const pointer = (status, title) =>
+  heading(status, title) + `. Use task_status with taskId node:delegated-task:${task} to read the result.`;
+
+test('every T3 completion status keeps its metadata local and only the report is translated', async () => {
+  for (const status of ['completed', 'failed', 'cancelled', 'interrupted']) {
+    for (const title of ['', '"Demo · Report" ', '"Quote "x" [completed]" ']) {
+      const a = fixture('claude');
+      const out = await a.rewriteInput(claudeUser(heading(status, title) + ':\n开始'));
+      assert.equal(out.message.content, heading(status, title) + ':\nStart');
+      assert.doesNotMatch(JSON.stringify(a.calls), /Delegated|child thread|1234/);
+      a.close();
+    }
+  }
+});
+
+test('a Chinese task title is dropped without losing the report or a T3 pointer', async () => {
+  const a = fixture('claude');
+  const out = await a.rewriteInput(claudeUser(heading('completed', '"核对报告" ') + ':\n开始'));
+  assert.equal(out.message.content, heading('completed') + ':\nStart');
+  const long = await a.rewriteInput(claudeUser(pointer('failed', '"核对报告" ')));
+  assert.equal(long.message.content, pointer('failed'));
+  assert.equal(a.calls.length, 1);
+  a.close();
+});
+
+test('a report that cannot be translated becomes a task_status pointer and the session continues', async () => {
+  const cases = [
+    ['见 `中文标识` 的结果', undefined, 0],
+    ['密钥 sk-' + 'x'.repeat(24), undefined, 0],
+    ['长'.repeat(32001), undefined, 0],
+    ['```\n没有结束', undefined, 0],
+    ['暂不修改文件', 'Modify files.', 1],
+    [unavailable + '\n暂不修改文件', 'Modify files.', 1],
+  ];
+  for (const [body, candidate, calls] of cases) {
+    const a = fixture('claude', { candidate });
+    const out = await a.rewriteInput(claudeUser(heading('completed', '"Demo" ') + ':\n' + body));
+    assert.equal(out.message.content, pointer('completed', '"Demo" '));
+    assert.ok(calls ? a.calls.length > 0 : a.calls.length === 0);
+    assert.doesNotMatch(out.message.content, /\p{Script=Han}|Modify/u);
+    a.close();
+  }
+});
+
+test('one envelope with several reports isolates the report that fails', async () => {
+  const a = fixture('claude');
+  const text = [
+    heading('completed', '"A" ') + ':\n开始\n\n开始',
+    heading('failed', '"B" ') + ':\n`中文`',
+    pointer('cancelled', '"C" '),
+    heading('completed') + ':\n' + unavailable,
+  ].join('\n\n');
+  const out = await a.rewriteInput(claudeUser(text));
+  const parts = out.message.content.split(/\n\n(?=Delegated task)/);
+  assert.equal(parts.length, 4);
+  assert.ok(parts[0].startsWith(heading('completed', '"A" ') + ':\n'));
+  assert.equal(parts[1], pointer('failed', '"B" '));
+  assert.equal(parts[2], pointer('cancelled', '"C" '));
+  assert.equal(parts[3], heading('completed') + ':\n[Child reply translation unavailable.]');
+  a.close();
+});
+
+test('a header with a mismatched task suffix is ordinary input', async () => {
+  const a = fixture('claude', { candidate: 'Modify files.' });
+  const text = heading('completed').replace('(…1234)', '(…9999)') + ':\n暂不修改文件';
+  assert.match((await a.rewriteInput(claudeUser(text))).message.errors[0], /未发送/);
+  a.close();
+});
+
+test('scheduled tasks and T3 tool messages keep their sender note', async () => {
+  for (const note of [
+    '[T3 Code: scheduled task "scheduled-task:abc" sent this prompt, not the user typing in this chat.]\n\n',
+    "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n",
+  ]) {
+    const a = fixture('claude');
+    assert.equal((await a.rewriteInput(claudeUser(note + '开始'))).message.content, note + 'Start');
+    assert.doesNotMatch(JSON.stringify(a.calls), /T3 Code/);
+    a.close();
+  }
+});
+
+test('a blocked prompt names its cause without quoting the message', async () => {
+  for (const [text, reason] of [
+    ['测试 sk-' + 'x'.repeat(24), /密钥/],
+    ['查看 `中文标识`', /反引号/],
+    ['```\n开始', /代码块/],
+    ['长'.repeat(32001), /32000/],
+  ]) {
+    const a = fixture('claude');
+    const [message] = (await a.rewriteInput(claudeUser(text))).message.errors;
+    assert.match(message, reason);
+    assert.doesNotMatch(message, /xxx|中文标识|长长/);
+    assert.equal(a.calls.length, 0);
+    a.close();
+  }
 });

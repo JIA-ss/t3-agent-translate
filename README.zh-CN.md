@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="协议测试" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.2">v0.4.2</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.3">v0.4.3</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## 一轮对话，两种语言
@@ -217,6 +217,8 @@ npm run usage
 ## 行为和限制
 
 - 普通输入翻译失败、受保护内容校验失败或遇到不支持的附件时，停止发送。Codex 和 ACP 返回本地错误。Claude 对普通输入返回本地拒绝结果，执行期间的带标识追问使用拒绝事件，不会借此结束原任务。先检查任务状态再重试。
+- Claude Code 会话能识别 T3 子任务的完成、失败、取消和中断通知，也支持一条消息带多份结果。任务标识只在本机处理。某份结果无法安全翻译时，Claude 会收到 T3 自带的 `task_status` 读取指引，通知不会丢失。通过工具读取的结果不经过翻译，可能是中文。中文任务标题会省略。
+- 输入被拦截时会说明原因，例如疑似密钥、代码块未结束或内容过长，提示中不包含原文。
 - Codex 按段落或完整消息输出，ACP 合并相邻文本片段，Claude 等完整文本块。公开回复翻译失败时保留原文。Claude 会尝试合并两次译文中通过校验的段落，仍未通过的段落保留原文。只有完整通过校验的译文才会写入翻译历史。相同的最终结果直接复用已显示的内容。翻译可能增加等待时间，影响同一个进程中的其他消息。工具参数、权限请求和推理信息不翻译。
 - 对代码块、行内代码、路径、网址和数字做占位保护。文本包含中文代码、混合上下文或疑似密钥时可能被拦截。模型公开回复中本来就包含的内容可能原样出现在屏幕上。检测范围有限，切勿输入密钥。模型译文会影响实际任务，重要操作应保留确认环节。
 - 发给模型的指令仍要求占位符按原顺序各出现一次。仅在显示中文回复时，允许同一段行内文字中的代码、名称和数值按中文语序换位，例如把“remove X from Y”译成“从 Y 删除 X”。实时显示和历史回放都按各自的标记还原。标记缺失、重复或陌生仍会被拦截，换位不能跨过原文中的换行、表格或链接分隔符、网址等。数值范围、对应的版本号和倍率会分组保护。这些校验无法保证语义完全正确。
