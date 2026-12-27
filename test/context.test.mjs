@@ -233,9 +233,11 @@ test('already-target text joins context, but inline media, code and secrets cann
   await a.translate('Already English', 'in', yes);
   await a.translate('已完成', 'out', yes);
   await assert.rejects(a.translate('检查 data:image/png;base64,dummy-data', 'in', yes));
-  await assert.rejects(a.translate('检查 Bearer ' + 'x'.repeat(28), 'in', yes));
+  const synthetic = 'Bearer ' + 'x'.repeat(28);
+  assert.equal(await a.translate('检查 ' + synthetic, 'in', yes), 'Check ' + synthetic);
   await a.translate('检查', 'in', yes);
-  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls.length, 2);
+  assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx/);
   assert.deepEqual(a.calls[0].messages.slice(1, -1), [
     { role: 'user', content: 'Already English' },
     { role: 'assistant', content: '已完成' },

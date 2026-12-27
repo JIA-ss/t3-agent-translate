@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { probeCompatibility } from './compat.mjs';
-import { ReviewError } from './guard.mjs';
 import { fileURLToPath } from 'node:url';
 import { access, constants, realpath } from 'node:fs/promises';
 import { createCodex } from './codex.mjs';
@@ -9,18 +8,20 @@ import { createAntigravity } from './antigravity.mjs';
 import { runProcess } from './process.mjs';
 import { groupChunks } from './chunks.mjs';
 import { LocalReply } from './framing.mjs';
-import { makeTranslator, failureText } from './translate.mjs';
+import { makeTranslator, failureText, TranslationUnavailable } from './translate.mjs';
 import { loadConfig, translationConfig } from './config.mjs';
 
 const adapters = { codex: createCodex, antigravity: createAntigravity, claude: createClaude };
 const bins = ['t3-codex-translate.mjs', 't3-claude-translate.mjs', 'agy', 'doctor.mjs'].map((file) =>
   fileURLToPath(new URL('../bin/' + file, import.meta.url))
 );
-const blocked = '未发送：翻译失败或消息包含不支持的内容。请检查翻译服务、附件和代码块。';
+const unavailable = '翻译服务暂不可用，这条输入未发送给模型。原消息保留在 T3，请稍后重试。';
+const blocked = '未发送：没有取得可用译文。原消息保留在 T3，请检查附件或格式后重试。';
 // Name the cause without quoting any part of the message.
 const reasons = {
-  'possible secret': '未发送：消息里疑似包含密钥或密码，为避免发给翻译服务已拦截。请把它存到本机文件，再告诉我文件路径。',
-  'protected text contains Han characters': '未发送：代码、路径或链接里包含中文，无法安全翻译。请去掉反引号，或把这段内容存到文件后发送路径。',
+  'lost placeholder': '未发送：译文缺少代码、路径或数字，请重试。',
+  'placeholder mismatch': '未发送：译文中的代码、路径或数字没有对应上，请重试。',
+  'untranslated input': '未发送：翻译服务没有返回目标语言的译文，请稍后重试。',
   'incomplete fence': '未发送：代码块没有正确结束。请补全 ``` 后重试。',
   'embedded media unsupported': '未发送：消息正文里包含内嵌媒体数据。请改用附件发送。',
   'text too long': '未发送：单条消息超过 32000 个字符。请分段发送，或存到文件后发送路径。',
@@ -58,7 +59,10 @@ export async function executablePath(config, provider) {
 export function createAdapter(provider, settings, fetchImpl) {
   const translate = makeTranslator({ ...settings, provider }, fetchImpl);
   const raw = adapters[provider]({
-    translate, failureText, directSuggestion: settings.directSuggestion, sessionHint: settings.sessionHint,
+    translate,
+    failureText,
+    directSuggestion: settings.directSuggestion,
+    sessionHint: settings.sessionHint,
   });
   const adapter = provider === 'antigravity' ? groupChunks(raw) : raw;
   // Keep original text and user echoes provisional until the CLI accepts the RPC.
@@ -84,15 +88,19 @@ export function createAdapter(provider, settings, fetchImpl) {
         pending.set(msg.id, { scope, draft, save, method: msg.method });
         return result;
       } catch (error) {
-        const review = error instanceof ReviewError;
-        const reason = review ? '未发送：无法确认译文保留了操作范围和授权限制。请重新表述。' : (reasons[error?.message] ?? blocked);
+        const reason =
+          error instanceof TranslationUnavailable
+            ? unavailable
+            : Object.hasOwn(reasons, error?.message)
+              ? reasons[error.message]
+              : blocked;
         if (provider === 'claude') return raw.rejectInput(msg, reason);
         if (msg.id == null) throw new Error('input blocked');
         return new LocalReply({
           ...(msg.jsonrpc === '2.0' ? { jsonrpc: '2.0' } : {}),
           id: msg.id,
           error: {
-            code: review ? -32009 : -32008,
+            code: -32008,
             message: reason,
           },
         });

@@ -55,8 +55,8 @@
     <main>
       <section class="hero wrap">
         <div>
-          <a class="release" href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.3"
-            ><b>v0.4.3</b> 子任务结果稳定送达
+          <a class="release" href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.4"
+            ><b>v0.4.4</b> 只翻译，不审核
             <svg
               aria-hidden="true"
               viewBox="0 0 24 24"
@@ -234,14 +234,13 @@
           <details>
             <summary>工具调用和审批会变吗？</summary>
             <p>
-              原 CLI
-              继续负责登录、工具调用和审批。系统指令、工具结果、文件等可能直接到达编程模型。重要操作请保留人工确认。
+              插件只翻译对话正文，不做安全审核，也不判断权限。命令和审批事件原样通过，登录、工具调用和操作审批仍由原生客户端负责。系统指令、工具结果、文件等可能直接到达编程模型。
             </p>
           </details>
           <details>
             <summary>翻译失败后要重发任务吗？</summary>
             <p>
-              输入翻译或校验失败时，插件会拦截发送。回复翻译失败时会显示原文，任务可能已经执行。先检查任务状态，避免重复操作。
+              翻译服务不可用时，输入留在 T3 供手动重试，不向模型发送未翻译的正文。回复翻译失败时会显示原文，任务可能已经执行，无需重新派发。
             </p>
           </details>
         </div>

@@ -55,8 +55,7 @@ export function completions(text) {
 }
 
 // A child result is a report, not a request from the user. If it cannot be
-// translated safely, hand Claude the pointer. Never pass on an unverified
-// translation or the untranslated text, and never lose the notification.
+// translated, deliver T3's pointer without sending the original report.
 export async function deliverCompletions(text, marker, translate) {
   const reports = completions(text);
   if (!reports) return null;

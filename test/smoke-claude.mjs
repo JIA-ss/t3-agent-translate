@@ -175,7 +175,7 @@ try {
   assert.ok(
     requests.some((m) => m.some((x) => x.content === chat[0][0]) && m.some((x) => x.content === chat[0][2]))
   );
-  assert.equal(reviews.length, 1);
+  assert.equal(reviews.length, 0);
   assert.equal(drafts.length, chat.length - 1);
   assert.equal(model.length, chat.length);
   assert.equal(requests.length, chat.length * 2);
@@ -190,7 +190,7 @@ try {
   assert.doesNotMatch(JSON.stringify([requests, drafts, model]), /它的尾巴/);
   assert.ok(model.every((x) => x.stream));
   console.log(
-    'Claude Code loopback verified six turns, image isolation, original fallback, recovery, a delegated failure status, reordered literals, final/stream text, history, suggestions and a guarded input.'
+    'Claude Code loopback verified six turns, image isolation, original fallback, recovery, a delegated failure status, reordered literals, final/stream text, history, suggestions and a single-pass instruction.'
   );
 } catch (error) {
   console.error('Only local diagnostics:', {

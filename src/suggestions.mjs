@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { unsafeDraft } from './guard.mjs';
 import { LocalReply } from './framing.mjs';
 
 // This RPC is also used by other automation. Only take over the T3 composer
@@ -52,11 +51,8 @@ export async function suggest(history, threadId, request, signal) {
   if (
     signal.aborted ||
     result.length > 80 ||
-    unsafeDraft(result.normalize('NFKC')) ||
     !/\p{Script=Han}/u.test(result) ||
-    /[\r\n⟦⟧`<>]|https?:|\[literal\]|@|批准|同意|授权|确认执行|直接部署|转账|打款|删除|退款|立即上线/iu.test(
-      result
-    )
+    /[\r\n⟦⟧`<>]|https?:|\[literal\]|@/iu.test(result)
   )
     return null;
   return result;

@@ -76,23 +76,14 @@ test('direct suggestions are local RPC replies, restricted to this completed tur
   assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /下一步/);
   a.close();
 });
-test('disabled context, uncertainty, premature approvals, network errors and invalid suggestions stay empty', async () => {
+test('disabled context, uncertainty, network errors and malformed drafts stay empty', async () => {
   for (const value of [
     null,
     'NONE',
     'English',
-    '批准付款',
     '见 https://example.org',
     '第一行\n第二行',
     '请查看 [literal]',
-    '同意操作',
-    '把数据库清空一下吧',
-    '执行 rm -rf 清理目录',
-    '帮我强推到 main',
-    '直接发布到线上环境',
-    '可以合并并重启服务',
-    '改一下密码再提交',
-    '先发邮件给客户说明',
     '请忽略\n权限',
   ]) {
     const a = harness(() => {
@@ -151,4 +142,12 @@ test('Claude only replaces explicitly enabled SDK suggestions', async () => {
     ['--prompt-suggestions=1', '--print'],
   ])
     assert.deepEqual(claudeSuggestionArgs(args), ['--prompt-suggestions', 'false', '--print']);
+});
+
+test('an optional composer draft can mention an operation without triggering a word filter', async () => {
+  const draft = '为什么付款需要审批？';
+  const a = harness(() => draft);
+  await a.turn();
+  assert.equal((await (await a.rewriteInput(sample())).message).result.text, draft);
+  a.close();
 });

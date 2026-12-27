@@ -14,14 +14,23 @@ const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'
 // belong only to the selected Claude CLI, never to the text translator.
 function isInlineImage(block) {
   const src = block.source;
-  if (block.type !== 'image' || !isPlainObject(src) || src.type !== 'base64' ||
-      !imageTypes.has(src.media_type) || typeof src.data !== 'string') return false;
+  if (
+    block.type !== 'image' ||
+    !isPlainObject(src) ||
+    src.type !== 'base64' ||
+    !imageTypes.has(src.media_type) ||
+    typeof src.data !== 'string'
+  )
+    return false;
   const { data } = src;
   const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
-  return data.length > 0 && data.length % 4 === 0 &&
+  return (
+    data.length > 0 &&
+    data.length % 4 === 0 &&
     !/[^A-Za-z0-9+/]/.test(data.slice(0, data.length - padding)) &&
     Object.keys(block).every((key) => key === 'type' || key === 'source') &&
-    Object.keys(src).every((key) => ['type', 'media_type', 'data'].includes(key));
+    Object.keys(src).every((key) => ['type', 'media_type', 'data'].includes(key))
+  );
 }
 
 const SYSTEM_TAG_NAMES = new Set([
@@ -253,7 +262,7 @@ export function createClaude({
     return result;
   }
 
-  async function translateOutputSafe(text, sessionId, narration = false) {
+  async function translateOutputSafe(text, sessionId) {
     try {
       const result = await translate(text, 'out', { sessionId });
       if (typeof result !== 'string' || !result.trim() || result === failureText) {
@@ -261,11 +270,7 @@ export function createClaude({
       }
       return { text: result, ok: true };
     } catch (error) {
-      if (error instanceof PartialDisplayError)
-        return { text: error.display, ok: false, partial: true };
-      // Never promote a potentially sensitive reasoning block. Ordinary
-      // public replies are already intended for display, even on an outage.
-      if (narration && error?.message === 'possible secret') return { text: failureText, ok: false };
+      if (error instanceof PartialDisplayError) return { text: error.display, ok: false, partial: true };
       return { text, ok: false };
     }
   }
@@ -361,13 +366,19 @@ export function createClaude({
       indexes.length > 0 &&
       indexes.length <= content.length &&
       new Set(indexes).size === indexes.length &&
-      indexes.every((i) => Number.isInteger(i) && i >= 0 && i < content.length &&
-        content[i]?.type === 'thinking' && typeof content[i].thinking === 'string' &&
-        content[i].thinking.trim())
+      indexes.every(
+        (i) =>
+          Number.isInteger(i) &&
+          i >= 0 &&
+          i < content.length &&
+          content[i]?.type === 'thinking' &&
+          typeof content[i].thinking === 'string' &&
+          content[i].thinking.trim()
+      )
     ) {
       const projected = content.slice();
       for (const i of indexes) {
-        const { text } = await translateOutputSafe(content[i].thinking, undefined, true);
+        const { text } = await translateOutputSafe(content[i].thinking, undefined);
         projected[i] = { type: 'text', text };
       }
       msg = { ...msg, message: { ...msg.message, content: projected } };
@@ -597,18 +608,37 @@ export function createClaude({
     // a terminal result for a rejected steer and end the active task.
     if (awaitingResult && prompt) {
       return new LocalReply({
-        type: 'command_lifecycle', command_uuid: prompt, state: 'refused', uuid, session_id,
+        type: 'command_lifecycle',
+        command_uuid: prompt,
+        state: 'refused',
+        reason,
+        uuid,
+        session_id,
       });
     }
     // The SDK correlates results with the original prompt UUID. Keep this
     // response local: no fake request, no model cost, no history commit.
     return new LocalReply({
-      type: 'result', subtype: 'error_during_execution', is_error: true,
-      errors: [reason], session_id, uuid,
+      type: 'result',
+      subtype: 'error_during_execution',
+      is_error: true,
+      errors: [reason],
+      session_id,
+      uuid,
       ...(prompt ? { user_message_uuid: prompt, user_message_uuids: [prompt] } : {}),
-      duration_ms: 0, duration_api_ms: 0, num_turns: 0, total_cost_usd: 0,
-      stop_reason: null, permission_denials: [], modelUsage: {},
-      usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      duration_ms: 0,
+      duration_api_ms: 0,
+      num_turns: 0,
+      total_cost_usd: 0,
+      stop_reason: null,
+      permission_denials: [],
+      modelUsage: {},
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+      },
     });
   }
 

@@ -20,7 +20,7 @@ test('masking is reversible and strictly validates token count, order and identi
   assert.equal(restore(masked), input);
   for (const bad of ['', masked + masked, masked.replace('0⟧', '2⟧')]) assert.throws(() => restore(bad));
 });
-test('only display text can move inline literals, and every original key must occur exactly once', async () => {
+test('translations restore reordered literals by identity and require every key exactly once', async () => {
   const input = 'Remove the auto-save rule from `settings.md`.';
   const swap = (s) => {
     const [rule, file] = s.match(/⟦[^⟧]+⟧/g);
@@ -29,14 +29,16 @@ test('only display text can move inline literals, and every original key must oc
   const { masked, restore } = protect(input);
   assert.throws(() => restore(swap(masked)), /placeholder/);
   assert.equal(await model(swap)(input, 'out'), '从 `settings.md` 删除 auto-save 规则。');
-  await assert.rejects(
-    model((s) =>
-      s
-        .match(/⟦[^⟧]+⟧/g)
-        .reverse()
-        .join(' then ')
-    )('检查 `one` 和 `two`', 'in'),
-    /placeholder/
+  assert.equal(
+    await model(
+      (s) =>
+        'Check ' +
+        s
+          .match(/⟦[^⟧]+⟧/g)
+          .reverse()
+          .join(' in ')
+    )('检查 `one` 里的 `two`', 'in'),
+    'Check `two` in `one`'
   );
   for (const bad of [
     ([a]) => a,
@@ -96,21 +98,28 @@ test('no guessing a cloud default or plaintext remote endpoint', () => {
   }
   assert.throws(() => translatorSettings({ ...local, modelLanguage: 'invalid' }, ''));
 });
-test('sensitive and protected Chinese input blocked before external translation', async () => {
-  let calls = 0;
-  const t = model(() => {
-    calls++;
-    return 'bad';
+test('opaque values, paths and inline code are masked locally while prose is translated', async () => {
+  const values = [
+    '`中文标识`',
+    '/tmp/私有/test',
+    'Bearer ' + 'a'.repeat(36),
+    'sk-' + 'b'.repeat(32),
+    'password="one two three"',
+    'https://example.org/?token=abc',
+    '-----BEGIN PRIVATE KEY-----\nsynthetic-only\n-----END PRIVATE KEY-----',
+  ];
+  let count = 0;
+  const t = model((q, req) => {
+    count++;
+    for (const val of values) assert.ok(!JSON.stringify(req).includes(val));
+    assert.doesNotMatch(q, /中文标识|私有|Bearer|aaa|bbb|one two three|synthetic-only|example/);
+    return q.replace('检查', 'Check');
   });
-  for (const input of [
-    '检查 `中文不能修改`',
-    '检查 Bearer ' + 'a'.repeat(36),
-    '查看 /tmp/私有/test',
-    '修复 ```js\nconst x = 1',
-  ]) {
-    await assert.rejects(t(input, 'in'));
-  }
-  assert.equal(calls, 0);
+  for (const v of values) assert.equal(await t('检查 ' + v, 'in'), 'Check ' + v);
+  assert.equal(count, values.length);
+  await assert.rejects(t('修复 ```js\nconst x = 1', 'in'), /incomplete fence/);
+  assert.equal(count, values.length);
+  t.close();
 });
 test('translation failures are never cached and simultaneous duplicates coalesce', async () => {
   let calls = 0;
@@ -162,9 +171,12 @@ test('a displayed multiplier stays attached to its version without relaxing othe
       model((s) => '检查 ' + tokens(s).reverse().join(' 和 '))(plain, 'out'),
       /placeholder/
     );
-  await assert.rejects(
-    model((s) => 'Check ' + tokens(s).reverse().join(' and '))('检查 0.05x for Ruby 2.4', 'in'),
-    /placeholder/
+  assert.equal(
+    await model((s) => {
+      assert.equal(tokens(s).length, 1);
+      return 'Check ' + tokens(s)[0];
+    })('检查 0.05x for Ruby 2.4', 'in'),
+    'Check 0.05x for Ruby 2.4'
   );
 });
 
@@ -217,9 +229,12 @@ test('display measurements can follow Chinese word order within sentences and ta
     model((s) => '耗时 ' + keys(s).reverse().join(''))('It took 5 hours in 7 days.', 'out'),
     /placeholder/
   );
-  await assert.rejects(
-    model((s) => 'Check ' + keys(s).reverse().join(' in '))('检查 7 天内 5 次变化', 'in'),
-    /placeholder/
+  assert.equal(
+    await model((s) => 'Check ' + keys(s).reverse().join(' changes in ') + ' days')(
+      '检查 7 天内 5 次变化',
+      'in'
+    ),
+    'Check 5 changes in 7 days'
   );
 });
 
@@ -249,8 +264,14 @@ test('bare paths and URLs end at Chinese prose, and keep ordinary punctuation', 
     ['路由 /app/[id]/page 查看', '/app/[id]/page'],
   ]) {
     const { originals, masked, restore } = protect(text);
-    assert.ok(originals.some((e) => e.literal === literal), text);
-    assert.ok(originals.every((e) => !/\p{Script=Han}/u.test(e.literal)), text);
+    assert.ok(
+      originals.some((e) => e.literal === literal),
+      text
+    );
+    assert.ok(
+      originals.every((e) => !/\p{Script=Han}/u.test(e.literal)),
+      text
+    );
     assert.equal(restore(masked), text);
   }
 });
@@ -266,4 +287,34 @@ test('the deadline grows with message length and stays bounded', async (t) => {
   assert.ok(deadlines[0] < 12200);
   assert.ok(deadlines[1] > 40000 && deadlines[1] < 60000);
   assert.equal(deadlines[2], 60000);
+});
+
+test('reordered input and echo bind Chinese paths and opaque tokens without putting them in history', async () => {
+  let calls = 0;
+  const token = 'sk-' + 'x'.repeat(30);
+  const path = '/tmp/测试文件';
+  const t = model(
+    (s, req) => {
+      calls++;
+      assert.doesNotMatch(JSON.stringify(req), /测试文件|xxxxxxxx/);
+      if (s.endsWith('继续')) return 'Continue.';
+      const [file, value] = s.match(/⟦[^⟧]+⟧/gu);
+      return 'Find ' + value + ' in ' + file;
+    },
+    { ...local, context: true }
+  );
+  const q = '查看 ' + path + ' 里的 ' + token;
+  const en = await t(q, 'in', { sessionId: 'a' });
+  assert.equal(en, 'Find ' + token + ' in ' + path);
+  assert.equal(await t(en, 'out', { sessionId: 'a', replay: true }), q);
+  await t('继续', 'in', { sessionId: 'a' });
+  assert.equal(calls, 2);
+  t.close();
+});
+test('a reordered input still needs every original marker exactly once', async () => {
+  for (const bad of [([x]) => x, ([x]) => x + x, ([x, y]) => x + y + y, ([x]) => x + '⟦unknown⟧']) {
+    const t = model((s) => 'Find ' + bad(s.match(/⟦[^⟧]+⟧/gu)));
+    await assert.rejects(t('找 `one` 和 `two`', 'in'), /placeholder/);
+    t.close();
+  }
 });

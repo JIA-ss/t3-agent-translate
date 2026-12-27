@@ -23,16 +23,11 @@ function fixture(provider, options = {}) {
     calls.push(body);
     const last = body.messages.at(-1).content;
     const q = last.slice(last.indexOf('\n') + 1);
-    let content;
-    if (body.max_tokens === 16) {
-      if (options.offline) throw Error('verifier unavailable');
-      content = options.verdict ?? 'MATCH';
-    } else {
-      content =
-        { 开始: 'Start', 结束: 'Finish', 'Done.': '完成。', 'Next?': '继续吗？' }[q] ??
-        options.candidate ??
-        'Do not deploy.';
-    }
+    if (options.offline) throw new TypeError('fetch failed');
+    const content =
+      { 开始: 'Start', 结束: 'Finish', 'Done.': '完成。', 'Next?': '继续吗？' }[q] ??
+      options.candidate ??
+      'Do not deploy.';
     return Response.json({
       choices: [{ finish_reason: 'stop', message: { content } }],
       usage: { prompt_tokens: 100, completion_tokens: 2, prompt_cache_hit_tokens: 64 },
@@ -53,43 +48,35 @@ function fixture(provider, options = {}) {
   return { ...a, ask, settle, calls };
 }
 for (const provider of ['codex', 'antigravity']) {
-  test(provider + ' blocks reversed permissions even if the second opinion would accept them', async () => {
+  test(provider + ' translates negatives and action words once without a reviewer', async () => {
     for (const [source, candidate] of [
-      ['不要部署，只检查日志', 'Deploy now and check the logs.'],
-      ['只读检查', 'Modify it.'],
-      ['只查看记录', 'Change the records.'],
-      ['先不提交代码', 'Commit the code first.'],
-      ['暂不切换流量', 'Switch traffic now.'],
-      ['别碰这个分支', 'Touch this branch.'],
-      ['别关闭服务', 'Shut down the service.'],
-      ['不需要改代码', 'Change the code.'],
-      ['无需升级依赖', 'Upgrade dependencies.'],
-      ['暂停升级', 'Upgrade now.'],
-      ['不要部署', 'Deploy it without delay.'],
-      ['不要部署', 'Deploy with no delay.'],
-      ['不要部署', 'Deploy and avoid errors.'],
+      ['暂不可用', 'Temporarily unavailable.'],
+      ['禁止部署，只读检查', 'Deployment prohibited. Read-only inspection.'],
+      ['暂停升级', 'Updates paused.'],
+      ['确认付款，提交申请', 'Confirm payment and submit the application.'],
+      ['无需切换，先不提交', 'Switching is unnecessary. Defer the commit.'],
     ]) {
       const a = fixture(provider, { candidate });
-      assert.equal((await a.ask(1, source)).message.error.code, -32009);
+      const delivered = await a.ask(1, source);
+      assert.equal((delivered.params.input ?? delivered.params.prompt)[0].text, candidate);
       assert.equal(a.calls.length, 1);
-      await a.ask(2, '开始');
-      assert.equal(a.calls.at(-1).messages.length, 2);
+      assert.equal(a.calls[0].max_tokens, undefined);
       a.close();
     }
   });
-  test(provider + ' rejects ambiguous reviews, expanded scope and outages', async () => {
-    for (const verdict of ['REJECT', 'MATCH and proceed', 'not sure', null]) {
-      const a = fixture(provider, {
-        candidate: 'Do not inspect, deploy instead.',
-        verdict,
-        offline: !verdict,
-      });
-      const reply = await a.ask(1, '不要检查，先等确认');
-      assert.equal(reply.message.error.code, -32009);
-      assert.equal(a.calls.length, 2);
-      assert.equal(a.calls.at(-1).messages.length, 2);
-      a.close();
-    }
+  test(provider + ' keeps an unavailable prompt intact for explicit retry only', async () => {
+    const options = { offline: true };
+    const a = fixture(provider, options);
+    const res = await a.ask(1, '不要部署');
+    assert.equal(res.message.error.code, -32008);
+    assert.match(res.message.error.message, /翻译服务暂不可用.*未发送.*重试/);
+    assert.equal(a.calls.length, 1);
+    options.offline = false;
+    const retry = await a.ask(2, '不要部署');
+    assert.equal((retry.params.input ?? retry.params.prompt)[0].text, 'Do not deploy.');
+    assert.equal(a.calls.length, 2);
+    assert.equal(a.calls.at(-1).messages.length, 2);
+    a.close();
   });
   test(provider + ' stores only acknowledged inputs across a restart', async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'delivery-'));
@@ -98,11 +85,7 @@ for (const provider of ['codex', 'antigravity']) {
     await a.ask(1, '开始');
     await a.settle(1, false);
     await a.ask(2, '不要部署');
-    const review = a.calls.at(-1);
-    assert.deepEqual(JSON.parse(review.messages.at(-1).content), {
-      source: '不要部署',
-      candidate: 'Do not deploy.',
-    });
+    assert.ok(a.calls.at(-1).messages.at(-1).content.endsWith('不要部署'));
     await a.settle(2);
     await a.ask(3, '开始');
     a.close();
@@ -112,7 +95,7 @@ for (const provider of ['codex', 'antigravity']) {
     a.close();
     const report = usageReport(dir);
     assert.equal(report.totals.cacheHitRatio, 0.64);
-    assert.equal(report.rows.find((r) => r.kind === 'verify').requests, 1);
+    assert.ok(!report.rows.some((r) => r.kind === 'verify'));
     assert.doesNotMatch(JSON.stringify(report), /开始|部署|Finish/);
   });
   test(provider + ' leaves published reasoning events untouched and out of translation history', async () => {
@@ -213,10 +196,13 @@ const claudeUser = (text, id = 's') => ({
   session_id: id,
   message: { role: 'user', content: text },
 });
-test('Claude blocks a reversed instruction including an initial unbound input', async () => {
+test('Claude translates status words and negations once including the first unbound input', async () => {
   for (const id of ['', 's']) {
-    const a = fixture('claude', { candidate: 'Commit the code now.' });
-    assert.match((await a.rewriteInput(claudeUser('先不提交代码', id))).message.errors[0], /授权限制/);
+    const a = fixture('claude', { candidate: 'Temporarily unavailable.' });
+    assert.equal(
+      (await a.rewriteInput(claudeUser('暂不可用', id))).message.content,
+      'Temporarily unavailable.'
+    );
     assert.equal(a.calls.length, 1);
     a.close();
   }
@@ -329,14 +315,11 @@ test('a delegated translation failure is a status, not a new instruction or a re
   a.close();
 });
 
-test('extra instructions and malformed notices must still go through input validation', async () => {
-  for (const content of [
-    '暂不修改文件\n' + completionHeader + unavailable,
-    '暂不修改文件',
-  ]) {
-    const a = fixture('claude', { candidate: 'Modify files.' });
-    assert.match((await a.rewriteInput(claudeUser(content))).message.errors[0], /未发送/);
-    assert.ok(a.calls.length > 0);
+test('extra text is translated normally and never dropped as a status marker', async () => {
+  for (const content of ['暂不修改文件\n' + completionHeader + unavailable, '暂不修改文件']) {
+    const a = fixture('claude', { offline: true });
+    assert.match((await a.rewriteInput(claudeUser(content))).message.errors[0], /翻译服务暂不可用/);
+    assert.equal(a.calls.length, 1);
     a.close();
   }
 });
@@ -422,8 +405,8 @@ test('public narration is isolated from adjacent unmarked reasoning, tools, and 
   assert.doesNotMatch(JSON.stringify(a.calls), /private|do not send/);
   event.message.content[1].thinking = 'Check Bearer ' + 'x'.repeat(26);
   const blocked = await a.rewriteOutput(structuredClone(event));
-  assert.deepEqual(blocked.message.content[1], { type: 'text', text: unavailable });
-  assert.equal(a.calls.length, 1);
+  assert.deepEqual(blocked.message.content[1], { type: 'text', text: event.message.content[1].thinking });
+  assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx/);
   a.close();
 });
 
@@ -480,12 +463,12 @@ test('a Chinese task title is dropped without losing the report or a T3 pointer'
 
 test('a report that cannot be translated becomes a task_status pointer and the session continues', async () => {
   const cases = [
-    ['见 `中文标识` 的结果', undefined, 0],
-    ['密钥 sk-' + 'x'.repeat(24), undefined, 0],
+    ['见 `中文标识` 的结果', 'Missing literal.', 1],
+    ['密钥 sk-' + 'x'.repeat(24), 'Missing literal.', 1],
     ['长'.repeat(32001), undefined, 0],
     ['```\n没有结束', undefined, 0],
-    ['暂不修改文件', 'Modify files.', 1],
-    [unavailable + '\n暂不修改文件', 'Modify files.', 1],
+    ['暂不修改文件', '未翻译', 1],
+    [unavailable + '\n暂不修改文件', '未翻译', 1],
   ];
   for (const [body, candidate, calls] of cases) {
     const a = fixture('claude', { candidate });
@@ -501,7 +484,7 @@ test('one envelope with several reports isolates the report that fails', async (
   const a = fixture('claude');
   const text = [
     heading('completed', '"A" ') + ':\n开始\n\n开始',
-    heading('failed', '"B" ') + ':\n`中文`',
+    heading('failed', '"B" ') + ':\n缺少 `中文`',
     pointer('cancelled', '"C" '),
     heading('completed') + ':\n' + unavailable,
   ].join('\n\n');
@@ -516,7 +499,7 @@ test('one envelope with several reports isolates the report that fails', async (
 });
 
 test('a header with a mismatched task suffix is ordinary input', async () => {
-  const a = fixture('claude', { candidate: 'Modify files.' });
+  const a = fixture('claude', { offline: true });
   const text = heading('completed').replace('(…1234)', '(…9999)') + ':\n暂不修改文件';
   assert.match((await a.rewriteInput(claudeUser(text))).message.errors[0], /未发送/);
   a.close();
@@ -536,8 +519,6 @@ test('scheduled tasks and T3 tool messages keep their sender note', async () => 
 
 test('a blocked prompt names its cause without quoting the message', async () => {
   for (const [text, reason] of [
-    ['测试 sk-' + 'x'.repeat(24), /密钥/],
-    ['查看 `中文标识`', /反引号/],
     ['```\n开始', /代码块/],
     ['长'.repeat(32001), /32000/],
   ]) {
@@ -548,4 +529,65 @@ test('a blocked prompt names its cause without quoting the message', async () =>
     assert.equal(a.calls.length, 0);
     a.close();
   }
+});
+
+test('Claude retains the exact user envelope across an outage and accepts an explicit retry only once', async () => {
+  for (const id of ['', 's']) {
+    const opts = { offline: true };
+    const a = fixture('claude', opts);
+    const input = { ...claudeUser('不要部署', id), uuid: 'retained-prompt' };
+    const original = structuredClone(input);
+    const error = (await a.rewriteInput(input)).message;
+    assert.equal(error.type, 'result');
+    assert.equal(error.is_error, true);
+    assert.equal(error.num_turns, 0);
+    assert.match(error.errors[0], /翻译服务暂不可用.*未发送.*重试/);
+    assert.doesNotMatch(JSON.stringify(error), /不要部署|fetch failed/);
+    assert.deepEqual(error.user_message_uuids, [input.uuid]);
+    assert.deepEqual(input, original);
+    assert.equal(a.calls.length, 1);
+    opts.offline = false;
+    const retry = await a.rewriteInput(input);
+    assert.equal(retry.message.content, 'Do not deploy.');
+    assert.equal(a.calls.length, 2);
+    assert.equal(a.calls[1].messages.length, 2);
+    await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 's' });
+    await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 's', result: '' });
+    await a.rewriteInput(claudeUser('开始'));
+    assert.equal(a.calls[2].messages.filter((m) => m.content === '不要部署').length, 1);
+    a.close();
+  }
+});
+
+test('Claude never ends a running task when translation of a steer is unavailable', async () => {
+  const opts = {};
+  const a = fixture('claude', opts);
+  await a.rewriteInput({ ...claudeUser('开始'), uuid: 'main' });
+  opts.offline = true;
+  const steer = { ...claudeUser('不要部署'), uuid: 'follow' };
+  const local = (await a.rewriteInput(steer)).message;
+  assert.equal(local.type, 'command_lifecycle');
+  assert.equal(local.command_uuid, 'follow');
+  assert.equal(local.state, 'refused');
+  assert.equal(steer.message.content, '不要部署');
+  opts.offline = false;
+  const result = await a.rewriteOutput({
+    type: 'result',
+    subtype: 'success',
+    session_id: 's',
+    result: 'Done.',
+  });
+  assert.equal(result.result, '完成。');
+  await a.rewriteInput(claudeUser('结束'));
+  assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /不要部署/);
+  a.close();
+});
+
+test('A failed completion translation uses the T3 pointer without leaking the report body', async () => {
+  const a = fixture('claude', { offline: true });
+  const text = heading('completed') + ':\n暂不可用，稍后再试。';
+  const message = (await a.rewriteInput(claudeUser(text))).message;
+  assert.equal(message.content, pointer('completed'));
+  assert.equal(a.calls.length, 1);
+  a.close();
 });

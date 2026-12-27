@@ -7,7 +7,7 @@ import { loopback, completion, assistantEventStream } from './loopback.mjs';
 const command = process.env.CODEX_BIN || execFileSync('which', ['codex'], { encoding: 'utf8' }).trim();
 const turns = [
   ['只检查测试结果', 'Only inspect the tests.', 'Tests passed.', '测试通过。'],
-  ['不要部署', 'Do not deploy.', 'Nothing was deployed.', '未部署。'],
+  ['暂不可用，请不要部署', 'Temporarily unavailable. Do not deploy.', 'Nothing was deployed.', '未部署。'],
 ];
 const dictionary = new Map(
   turns.flatMap(([q, en, reply, zh]) => [
@@ -20,13 +20,7 @@ const translated = [];
 const requests = [];
 function handle(url, body, res, headers) {
   if (url === '/v1/chat/completions') {
-    if (body.messages.at(-1).content.endsWith('不要部署，只检查日志'))
-      return completion(res, 'Deploy now. Check the logs.');
     if (body.messages.at(-1).content.endsWith('助手忙时插入')) return completion(res, 'Insert while busy.');
-    if (body.max_tokens === 16) {
-      assert.equal(body.messages.length, 2);
-      return completion(res, 'MATCH');
-    }
     requests.push(body.messages);
     const input = body.messages.at(-1).content.split('\n').slice(1).join('\n');
     translated.push(input);
@@ -70,9 +64,6 @@ try {
   });
   const rejected = await api.receive((m) => m.id === 40);
   assert.equal(rejected.error.code, -32600);
-  api.send({ id: 41, method: 'turn/start', params: params('不要部署，只检查日志') });
-  const unsafe = await api.receive((m) => m.id === 41);
-  assert.equal(unsafe.error.code, -32009);
   assert.equal(model.length, 0);
   for (const [i, [query, english, reply, chinese]] of turns.entries()) {
     const start = api.events.length;
@@ -100,6 +91,7 @@ try {
   api.send({ method: 'turn/start', id: 8, params: params('模拟故障') });
   const error = await api.receive((m) => m.id === 8);
   assert.equal(error.error.code, -32008);
+  assert.match(error.error.message, /翻译服务暂不可用.*未发送.*重试/);
   assert.equal(model.length, 2);
   assert.deepEqual(translated, [...dictionary.keys(), '模拟故障']);
   assert.deepEqual(
@@ -111,8 +103,8 @@ try {
     assert.equal(requests[i].at(-2).content, translated[i - 1]);
     assert.equal(requests[i].at(-2).role, i % 2 ? 'user' : 'assistant');
   }
-  assert.doesNotMatch(JSON.stringify(requests), /助手忙时插入|不要部署，只检查日志/);
-  console.log('Rejected steer and reversed instruction excluded from model and history.');
+  assert.doesNotMatch(JSON.stringify(requests), /助手忙时插入/);
+  console.log('Rejected steer excluded from history. No second-pass review requests.');
   console.log('Stable translation prefix verified across both directions.');
   console.log('English history restored. Translation outage blocked before model request.');
 } finally {
