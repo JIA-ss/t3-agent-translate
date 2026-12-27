@@ -1,6 +1,7 @@
 // Adapted from Nigmat-future/codex-zh-bridge (MIT). See THIRD_PARTY_NOTICES.md.
 import { randomBytes } from 'node:crypto';
 import { repairEmphasis } from './emphasis.mjs';
+import { separateLiterals } from './spacing.mjs';
 
 // Temporarily cover credential-shaped values with equal-length opaque spans.
 // This keeps offsets intact even inside a path, URL, code span or code fence.
@@ -31,6 +32,8 @@ const literals = new RegExp(
     String.raw`\[[A-Z][^\[\]:;\n]{0,39}: [^\[\];\n]*; ref=[\w-]{1,128}\]`,
     String.raw`^:::question_for_user(?:\{[^{}\n]*\})?[ \t]*$|^:::[ \t]*$`,
     String.raw`\[\^[^\s\[\]]+\]:?`,
+    // A formula can name its terms in Chinese.
+    String.raw`(?<![\\$])\$(?!\s)[^$\n\\]*(?:\\[^\n$][^$\n\\]*)*\\(?:text|mathrm|mathbf|operatorname)\{[^$\n]*\$(?![\w$])`,
     // Neither two prices nor two shell variables enclose math.
     String.raw`\$\$[^$]+\$\$|(?<![\\$])\$(?:(?!\s)(?:[^$\n\\㐀-鿿]|\\.)+(?<!\s)|[ \t](?:[^$\n\\㐀-鿿]|\\.)+[ \t])\$(?![\w$])|\\\([^\n]+?\\\)|\\\[[\s\S]+?\\\]`,
     String.raw`(?<![\w.\-/])(?:[\w-]+\/[\w.-]+)?#\d+\b`,
@@ -57,7 +60,7 @@ export const withoutKeys = (value) => value.replace(marker, ' ');
 // it has to guess what a hidden value means ("27 December" became a year).
 // Digits are compared after translation instead.
 const readable =
-  /^(?:\d[\d,]*(?:\.\d+)?(?:[:/–-]\d[\d,]*(?:\.\d+)?)*(?:-?[a-zA-Z]{1,12})?|[A-Z]?[a-z]+(?:-[a-z]+){1,2}|and\/or|read\/write|input\/output|yes\/no|true\/false|e\.g|i\.e|a\.m|p\.m|U\.S)$/;
+  /^(?:\d[\d,]*(?:\.\d+)?(?:[:/–-]\d[\d,]*(?:\.\d+)?)*(?:-?[a-zA-Z]{1,12})?|[A-Z]?[a-z]+(?:-[a-z]+){1,2}|and\/or|read\/write|input\/output|yes\/no|true\/false|e\.g|i\.e|a\.m|p\.m|U\.S|_[a-zA-Z]+_)$/;
 
 // Index paired constructs once. A missing closing tag or a run of unmatched
 // brackets must not cause a new search to the end for each opener.
@@ -136,7 +139,38 @@ export function fences(text) {
   return ranges;
 }
 
-const listPrefix = /^[ \t]*(?:>[ \t]*)*(?:(\d+)[.)．）、]|[-*+])[ \t]+(?:\[[ xX✓✔]\][ \t]+)?/;
+// What opens a line: quote marks, then a list marker with a task box, or a
+// heading. The second set reads the forms these take in Chinese typography.
+const opening = /^([ \t]*)((?:>[ \t]*)*)((?:(\d+)[.)]|[-*+])[ \t]+)?(\[[ xX]\][ \t]+)?(#{1,6}[ \t]+)?/;
+const quoteMarks = /^(?:[>＞][ \t]*)+/;
+const bullet = /^(?:[-*+][ \t]+|[•·●▪][ \t]*|[-－–—](?![-－–—\d])[ \t]*)/;
+const ordinal = /^([\d０-９]+)[ \t]*(?:[.)．。）、](?![\d０-９])[ \t]*)/;
+const box = /^[\[［【][ \t]*[xX✓✔]?[ \t]*[\]］】][ \t]*/;
+const hashes = /^[#＃]{1,6}[ \t]*/;
+const ascii = (digits) => digits.replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0));
+
+// Give a translated line the opening of its source line. Returns null if the
+// line lacks it altogether, because then the text may belong elsewhere.
+function reopen(from, line) {
+  const [whole, indent, quote, list, number, task, heading] = opening.exec(from);
+  let rest = line.trimStart();
+  if (whole === indent) return rest && indent + rest;
+  let found = false;
+  const strip = (pattern) => {
+    const next = rest.replace(pattern, '');
+    found ||= next !== rest;
+    rest = next;
+  };
+  if (quote) strip(quoteMarks);
+  if (number) {
+    const marker = ordinal.exec(rest);
+    // Without a space, "3.5" or "2、3" can also be the text of the item.
+    if (marker && (/\s$/.test(marker[0]) || ascii(marker[1]) === number)) strip(ordinal);
+  } else if (list) strip(bullet);
+  if (task) strip(box);
+  if (heading) strip(hashes);
+  return found ? whole + rest : null;
+}
 const delimiter = /^\s*(?:\|\s*)?:?-+:?\s*(?:\|\s*:?-+:?\s*)*(?:\|\s*)?$/;
 const pipes = (line) => line.match(/(?<!\\)\|/g)?.length ?? 0;
 
@@ -147,17 +181,17 @@ function repairLines(source, value) {
   const result = value.split('\n');
   if (lines.length !== result.length) return value;
   const table = lines.some((line) => line.includes('|') && delimiter.test(line));
-  return result.map((line, i) => {
+  return result.map((translated, i) => {
     const from = lines[i];
-    const prefix = listPrefix.exec(from);
-    if (prefix) {
-      const next = listPrefix.exec(line);
-      if (next && !!next[1] === !!prefix[1]) return prefix[0] + line.slice(next[0].length);
-    }
+    let line = reopen(from, translated) ?? translated;
+    // Two spaces or a backslash at the end of a line break it.
+    const end = i < lines.length - 1 && !table && /(?<=\S)(?: {2,}|\\)$/.exec(from);
+    if (end && line.trim()) line = line.replace(/[ \t]*\\?$/, '') + end[0];
     if (table || /^\s*\|/.test(from)) {
       const fixed = line.replaceAll('｜', '|');
+      // A divider with another number of columns would undo the whole table.
+      if (delimiter.test(from) && pipes(from) && delimiter.test(fixed.replaceAll('：', ':').replaceAll('—', '-'))) return from;
       if (pipes(from) && pipes(from) === pipes(fixed)) {
-        if (delimiter.test(from) && delimiter.test(fixed.replaceAll('：', ':'))) return from;
         return fixed;
       }
     }
@@ -195,8 +229,8 @@ export function protect(text) {
 
   // On replay the current call has fresh random keys. Bind by the saved source
   // order, never by the order in which the translation uses them.
-  // `display` also adapts emphasis to T3's renderers. Text for an agent stays
-  // as the translator wrote it.
+  // `display` also adapts the text to T3's renderers. Text for an agent stays
+  // as the translator wrote it. 'plain' is for labels without Markdown.
   function restore(value, { reference = masked, display = false } = {}) {
     const keys = keysOf(reference);
     if (keys.length !== originals.length) throw new Error('placeholder mismatch');
@@ -205,15 +239,17 @@ export function protect(text) {
       return [key, value !== reference && expanded ? expanded : literal];
     }));
     checkKeys(reference, value);
-    return unmask(display ? readableEmphasis(value, reference, bound) : value, bound);
+    return unmask(display ? adapt(value, reference, bound, display === 'plain') : value, bound);
   }
   const unmask = (value, bound) => value.replace(marker, (key) => bound.get(key) ?? key);
-  const readableEmphasis = (value, reference, bound) =>
-    repairEmphasis(value, value === reference ? null : reference, (key) => bound.get(key) ?? key);
+  const adapt = (value, reference, bound, plain) => {
+    const literal = (key) => bound.get(key) ?? key;
+    return repairEmphasis(separateLiterals(value, literal, plain), value === reference ? null : reference, literal);
+  };
   // An incomplete translation can lack keys, so it is shown without the checks.
-  function showPartial(value) {
+  function showPartial(value, display) {
     const bound = new Map(originals.map(({ key, literal }) => [key, literal]));
-    return unmask(readableEmphasis(value, masked, bound), bound);
+    return unmask(adapt(value, masked, bound, display === 'plain'), bound);
   }
 
   // Each literal must appear exactly once in the unit that owns it. Its key
@@ -227,11 +263,16 @@ export function protect(text) {
 
   // Repair syntax that natural Chinese typography breaks. Never edit words.
   function tidy(source, value) {
-    const text = value
+    let text = value
       .trim()
-      .replace(/\][ \t]*[(（][ \t]*(⟦[^⟦⟧\n]*⟧)[ \t]*[)）]/g, (whole, key) =>
+      .replace(/[\]］][ \t]*[(（][ \t]*(⟦[^⟦⟧\n]*⟧)[ \t]*[)）]/g, (whole, key) =>
         entries.get(key)?.link ? '](' + key + ')' : whole
+      )
+      .replace(/[［【]([^\[\]［］【】\n]*)[\]］】][ \t]*[(（][ \t]*(⟦[^⟦⟧\n]*⟧)[ \t]*[)）]/g, (whole, label, key) =>
+        entries.get(key)?.link ? '[' + label + '](' + key + ')' : whole
       );
+    for (const [wide, marker] of [['＊＊', '**'], ['～～', '~~']])
+      if (source.includes(marker)) text = text.replaceAll(wide, marker);
     // Blank lines separate units, so a unit cannot gain one of its own.
     const joined = /\n[ \t]*\r?\n/.test(source) ? text : text.replace(/\n[ \t]*(?:\r?\n[ \t]*)+/g, '\n');
     return repairLines(source, joined);

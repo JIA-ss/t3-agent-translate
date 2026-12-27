@@ -7,12 +7,10 @@
 // This writes translated emphasis so that both renderers accept it. It moves
 // closing Chinese punctuation behind the marker, or adds one space outside it.
 // It never edits words, and it runs on displayed text only.
-const space = (char) => char === '' || /\s/u.test(char);
+import { apply, chinese, edge, first, last, space } from './characters.mjs';
+
 const mark = (char) => /[\p{P}\p{S}]/u.test(char);
-const chinese = (char) => /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u.test(char);
 const movable = /[：。，、；！？…]+$/;
-const first = (text) => String.fromCodePoint(...(text ? [text.codePointAt(0)] : []));
-const last = (text) => /[\s\S]?$/u.exec(text)[0];
 
 // Escapes, placeholders and code spans can contain markers that are not syntax.
 const tokens = /\\[!-/:-@[-`{-~]|⟦[^⟦⟧\n]*⟧|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(\*+|_+|~+)/g;
@@ -22,19 +20,14 @@ const prefix = /^\s*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)*/;
 
 function runsOf(block, literal, tildes = 2) {
   const runs = [];
-  // A placeholder counts as the text that will replace it.
-  const shown = (text, edge) => {
-    const key = (edge === last ? /⟦[^⟦⟧\n]*⟧$/ : /^⟦[^⟦⟧\n]*⟧/).exec(text)?.[0];
-    return edge(key ? literal(key) : text);
-  };
   tokens.lastIndex = prefix.exec(block)[0].length;
   for (let match; (match = tokens.exec(block)); ) {
     const run = match[2];
     if (!run || (run[0] === '~' && run.length !== tildes)) continue;
     const start = match.index;
     const end = start + run.length;
-    const prev = shown(block.slice(Math.max(0, start - 99), start), last);
-    const next = shown(block.slice(end, end + 99), first);
+    const prev = edge(block.slice(Math.max(0, start - 99), start), last, literal);
+    const next = edge(block.slice(end, end + 99), first, literal);
     runs.push({ type: run[0], size: run.length, start, end, prev, next });
   }
   return runs;
@@ -69,17 +62,6 @@ function pairs(runs, rule) {
     } else if (rule.open(run)) open.push(run);
   }
   return found;
-}
-
-// Edits do not overlap. Those at one position keep their order.
-function apply(text, edits) {
-  const parts = [];
-  let at = 0;
-  for (const [from, to, value] of edits.sort((a, b) => a[0] - b[0])) {
-    parts.push(text.slice(at, from), value);
-    at = to;
-  }
-  return parts.join('') + text.slice(at);
 }
 
 const kinds = (found) => found.map(([{ type, size }]) => type + size).sort().join();
