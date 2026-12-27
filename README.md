@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://jia-ss.github.io/t3-agent-translate/en.html">Website</a> ·
-  <a href="https://jia-ss.github.io/t3-agent-translate/en.html#demo">Interactive demo</a> ·
+  <a href="https://jia-ss.github.io/t3-agent-translate/en.html#demo">Demo video</a> ·
   <a href="#setup-on-the-host">Quick start</a> ·
   <a href="https://github.com/JIA-ss/t3-agent-translate/releases/latest">Download</a> ·
   <a href="README.zh-CN.md">简体中文</a>
@@ -28,7 +28,11 @@ The wrapper runs on your [T3 Code](https://t3.codes) host. Keep your CLI and sig
 | Request | 只检查 `main.ts`，不要修改文件。 | Only inspect `main.ts`. Do not modify any files. |
 | Reply | 我在 `main.ts` 里发现了一个未使用的变量。文件未改动。 | I found an unused variable in `main.ts`. No files were changed. |
 
-[Switch the language in this preset example](https://jia-ss.github.io/t3-agent-translate/en.html#demo) to compare the filename and the instruction to leave files unchanged.
+<p align="center">
+  <a href="https://jia-ss.github.io/t3-agent-translate/en.html#demo"><img src="docs/assets/demo.webp" width="620" alt="A recorded T3 Code chat: two requests typed in Chinese, both answered in Chinese"></a>
+</p>
+
+This is a recording of T3 Code with the plugin and Codex. Waiting time is shortened. [The website](https://jia-ss.github.io/t3-agent-translate/en.html#demo) plays it next to the English text the agent received and wrote.
 
 > [!IMPORTANT]
 > **Your translator receives chat text.** Optional context can include earlier messages and summaries. Project rules, tools, files and approvals can reach the agent independently. Use a local translator for sensitive work and keep secrets out of chat. [Read the limitations](#security-and-limitations).

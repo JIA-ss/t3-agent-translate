@@ -1,0 +1,73 @@
+{
+  "file": "en.html",
+  "name": "English",
+  "title": "T3 Agent Translate · Chat with coding agents in Chinese",
+  "description": "Ask and read in Chinese in T3 Code. Codex, Claude Code or Antigravity works in English or one of seven other languages.",
+  "docs": "README.md",
+  "setupAnchor": "setup-on-the-host",
+  "nav": { "label": "Main", "demo": "Demo", "privacy": "What is translated", "install": "Install", "docs": "Docs", "language": "Page language", "skip": "Skip to content" },
+  "hero": {
+    "line1": "You chat in Chinese.",
+    "line2": "Your agent works in {language}.",
+    "lead": "A translation plugin for T3 Code. Ask and read in Chinese while the CLI you already use does the work.",
+    "install": "Install it",
+    "watch": "Watch the demo",
+    "alt": "A cream and a blue retro terminal joined by an orange coiled cable",
+    "pick": "Agent language"
+  },
+  "languages": { "en": "English", "ja": "Japanese", "ko": "Korean", "de": "German", "fr": "French", "es": "Spanish", "pt": "Portuguese", "ru": "Russian" },
+  "demo": {
+    "title": "One real conversation",
+    "lead": "The cream screen shows T3 Code. The blue one shows the text the agent received and wrote at the same moment.",
+    "you": "What you see in T3",
+    "agent": "The agent’s side",
+    "play": "Play the demo video",
+    "steps": ["You ask in Chinese", "The agent answers in English and changes nothing", "You ask for the fix", "Fixed, and the tests pass"],
+    "in": "Received",
+    "out": "Wrote",
+    "note": "Recorded with the real T3 Code, plugin and Codex. Waiting time is shortened. The sample project is made up."
+  },
+  "phone": {
+    "title": "Chinese on your phone too",
+    "lead": "The plugin runs on the computer that hosts T3, so a phone connected to it shows the same translation. Bold text, code, tables and links are laid out the way T3 displays them.",
+    "alts": ["T3 Code at phone size in the light theme, showing a Chinese reply", "T3 Code at phone size in the dark theme, showing the same reply"],
+    "note": "Screenshots of the T3 web app at phone size."
+  },
+  "privacy": {
+    "title": "Code is covered before translation",
+    "lead": "Code, paths, links and anything that looks like a key become placeholders and return unchanged afterwards. Detection is best effort, so use a local translator for sensitive work.",
+    "steps": ["You type", "Translator receives", "Translator returns", "Agent receives"],
+    "table": ["Content", "Translator", "Agent"],
+    "rows": [
+      ["Chat text", "Original", "Translation"],
+      ["Code, paths and links in it", "Placeholder", "Original"],
+      ["Commands, tool calls, approvals", "Never sent", "Unchanged"],
+      ["Attachments, images, tool output", "Never sent", "Unchanged"]
+    ],
+    "note": "With context turned on, earlier chat text also goes to the translator."
+  },
+  "install": {
+    "title": "Three steps, same CLI",
+    "lead": "You need Node.js 24 or newer, a signed-in CLI and a translator: a local model, DeepSeek or another OpenAI-compatible service. There are no npm dependencies.",
+    "guide": "Read the full setup guide",
+    "steps": [
+      "{Download and extract the latest release}, then open a terminal in that folder.",
+      "Add your translator as the {setup guide} describes, then run the offline check.",
+      "In T3, open Settings → Providers and set the command to the path the check prints. Try it in a test session first."
+    ],
+    "experimental": "Experimental",
+    "copy": "Copy command",
+    "copied": "Copied",
+    "copyFailed": "Select the command to copy it"
+  },
+  "faq": {
+    "title": "Questions",
+    "items": [
+      ["Can I chat in a language other than Chinese?", "Not yet. You can choose from eight agent languages, but your side is always Simplified Chinese for now."],
+      ["Does it change sign-in, permissions or approvals?", "No. Your CLI still handles sign-in, the model, billing, tools and approvals. The plugin translates chat text. It does not review content or judge permissions."],
+      ["What if a translation fails?", "If your message cannot be translated, it stays in T3 for you to retry and nothing untranslated reaches the model. If a reply cannot be translated, you see the original. The task may already have run, so there is no need to send it again."],
+      ["How do I remove it?", "Set the command in T3’s provider settings back to the original CLI. Earlier chats are not affected."]
+    ]
+  },
+  "footer": { "note": "An independent, experimental project. Not affiliated with T3 or the model providers.", "issues": "Report an issue", "releases": "Release notes" }
+}

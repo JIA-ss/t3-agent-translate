@@ -1,0 +1,73 @@
+{
+  "file": "de.html",
+  "name": "Deutsch",
+  "title": "T3 Agent Translate · Mit Coding-Agenten auf Chinesisch chatten",
+  "description": "In T3 Code auf Chinesisch fragen und lesen. Codex, Claude Code oder Antigravity arbeitet auf Englisch, Deutsch oder in sechs weiteren Sprachen.",
+  "docs": "README.md",
+  "setupAnchor": "setup-on-the-host",
+  "nav": { "label": "Hauptmenü", "demo": "Demo", "privacy": "Was übersetzt wird", "install": "Installation", "docs": "Doku", "language": "Sprache der Seite", "skip": "Zum Inhalt" },
+  "hero": {
+    "line1": "Du chattest auf Chinesisch.",
+    "line2": "Dein Agent arbeitet auf {language}.",
+    "lead": "Ein Übersetzungs-Plugin für T3 Code. Du fragst und liest auf Chinesisch, deine gewohnte CLI erledigt die Arbeit.",
+    "install": "Installieren",
+    "watch": "Demo ansehen",
+    "alt": "Ein cremefarbenes und ein blaues Retro-Terminal, verbunden durch ein orangefarbenes Spiralkabel",
+    "pick": "Sprache des Agenten"
+  },
+  "languages": { "en": "Englisch", "ja": "Japanisch", "ko": "Koreanisch", "de": "Deutsch", "fr": "Französisch", "es": "Spanisch", "pt": "Portugiesisch", "ru": "Russisch" },
+  "demo": {
+    "title": "Ein echtes Gespräch",
+    "lead": "Der cremefarbene Bildschirm zeigt T3 Code, der blaue den Text, den der Agent im selben Moment erhält und schreibt.",
+    "you": "Deine Ansicht in T3",
+    "agent": "Die Seite des Agenten",
+    "play": "Demovideo abspielen",
+    "steps": ["Du fragst auf Chinesisch", "Der Agent antwortet auf Englisch und ändert nichts", "Du bittest um die Korrektur", "Behoben, die Tests laufen durch"],
+    "in": "Erhalten",
+    "out": "Geschrieben",
+    "note": "Aufgenommen mit dem echten T3 Code, Plugin und Codex. Wartezeiten sind gekürzt. Das Beispielprojekt ist erfunden."
+  },
+  "phone": {
+    "title": "Auch am Handy auf Chinesisch",
+    "lead": "Das Plugin läuft auf dem Computer mit T3. Ein damit verbundenes Handy zeigt deshalb dieselbe Übersetzung. Fettdruck, Code, Tabellen und Links sind so gesetzt, wie T3 sie darstellt.",
+    "alts": ["T3 Code in Handygröße, helles Design, mit chinesischer Antwort", "T3 Code in Handygröße, dunkles Design, mit derselben Antwort"],
+    "note": "Screenshots der T3-Web-App in Handygröße."
+  },
+  "privacy": {
+    "title": "Code wird vorher verdeckt",
+    "lead": "Code, Pfade, Links und alles, was wie ein Schlüssel aussieht, wird durch Platzhalter ersetzt und danach unverändert eingesetzt. Die Erkennung ist nicht lückenlos. Nutze für Vertrauliches eine lokale Übersetzung.",
+    "steps": ["Du tippst", "Übersetzer erhält", "Übersetzer liefert", "Agent erhält"],
+    "table": ["Inhalt", "Übersetzer", "Agent"],
+    "rows": [
+      ["Chattext", "Original", "Übersetzung"],
+      ["Code, Pfade und Links darin", "Platzhalter", "Original"],
+      ["Befehle, Tool-Aufrufe, Freigaben", "Nie gesendet", "Unverändert"],
+      ["Anhänge, Bilder, Tool-Ausgaben", "Nie gesendet", "Unverändert"]
+    ],
+    "note": "Mit aktiviertem Kontext geht auch früherer Chattext an den Übersetzer."
+  },
+  "install": {
+    "title": "Drei Schritte, gleiche CLI",
+    "lead": "Du brauchst Node.js 24 oder neuer, eine angemeldete CLI und einen Übersetzer: ein lokales Modell, DeepSeek oder einen anderen OpenAI-kompatiblen Dienst. Es gibt keine npm-Abhängigkeiten.",
+    "guide": "Vollständige Anleitung lesen (Englisch)",
+    "steps": [
+      "{Neueste Version herunterladen und entpacken}, dann in diesem Ordner ein Terminal öffnen.",
+      "Trage deinen Übersetzer nach der {Anleitung} ein und starte die Offline-Prüfung.",
+      "Öffne in T3 Settings → Providers und setze den Befehl auf den Pfad aus der Prüfung. Probiere es zuerst in einer Testsitzung."
+    ],
+    "experimental": "Experimentell",
+    "copy": "Befehl kopieren",
+    "copied": "Kopiert",
+    "copyFailed": "Bitte den Befehl markieren und kopieren"
+  },
+  "faq": {
+    "title": "Fragen",
+    "items": [
+      ["Kann ich in einer anderen Sprache als Chinesisch chatten?", "Noch nicht. Für den Agenten stehen acht Sprachen zur Wahl, deine Seite ist derzeit immer vereinfachtes Chinesisch."],
+      ["Ändern sich Anmeldung, Rechte oder Freigaben?", "Nein. Anmeldung, Modell, Abrechnung, Tools und Freigaben bleiben bei deiner CLI. Das Plugin übersetzt nur Chattext. Es prüft keine Inhalte und bewertet keine Rechte."],
+      ["Was passiert, wenn eine Übersetzung scheitert?", "Kann deine Nachricht nicht übersetzt werden, bleibt sie für einen neuen Versuch in T3 und nichts Unübersetztes erreicht das Modell. Kann eine Antwort nicht übersetzt werden, siehst du das Original. Die Aufgabe kann schon ausgeführt sein, du musst sie nicht erneut senden."],
+      ["Wie entferne ich es?", "Setze den Befehl in den Provider-Einstellungen von T3 auf die ursprüngliche CLI zurück. Frühere Chats bleiben unverändert."]
+    ]
+  },
+  "footer": { "note": "Ein unabhängiges, experimentelles Projekt ohne Verbindung zu T3 oder den Modellanbietern.", "issues": "Problem melden", "releases": "Versionshinweise" }
+}

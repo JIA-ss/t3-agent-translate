@@ -1,0 +1,73 @@
+{
+  "file": "es.html",
+  "name": "Español",
+  "title": "T3 Agent Translate · Habla en chino con agentes de código",
+  "description": "Pregunta y lee en chino en T3 Code. Codex, Claude Code o Antigravity trabaja en inglés, en español o en otros seis idiomas.",
+  "docs": "README.md",
+  "setupAnchor": "setup-on-the-host",
+  "nav": { "label": "Principal", "demo": "Demo", "privacy": "Qué se traduce", "install": "Instalación", "docs": "Docs", "language": "Idioma de la página", "skip": "Ir al contenido" },
+  "hero": {
+    "line1": "Tú hablas en chino.",
+    "line2": "Tu agente trabaja en {language}.",
+    "lead": "Un complemento de traducción para T3 Code. Preguntas y lees en chino, y tu CLI de siempre hace el trabajo.",
+    "install": "Instalar",
+    "watch": "Ver la demo",
+    "alt": "Dos terminales retro, uno crema y otro azul, unidos por un cable en espiral naranja",
+    "pick": "Idioma del agente"
+  },
+  "languages": { "en": "inglés", "ja": "japonés", "ko": "coreano", "de": "alemán", "fr": "francés", "es": "español", "pt": "portugués", "ru": "ruso" },
+  "demo": {
+    "title": "Una conversación real",
+    "lead": "La pantalla crema muestra T3 Code y la azul, el texto que el agente recibe y escribe en ese momento.",
+    "you": "Lo que ves en T3",
+    "agent": "El lado del agente",
+    "play": "Reproducir el vídeo de la demo",
+    "steps": ["Preguntas en chino", "El agente responde en inglés y no cambia nada", "Le pides que lo arregle", "Arreglado, y las pruebas pasan"],
+    "in": "Recibido",
+    "out": "Escrito",
+    "note": "Grabado con T3 Code, el complemento y Codex reales. Las esperas están acortadas. El proyecto de ejemplo es ficticio."
+  },
+  "phone": {
+    "title": "También en chino en el móvil",
+    "lead": "El complemento funciona en el ordenador que ejecuta T3, así que un móvil conectado muestra la misma traducción. La negrita, el código, las tablas y los enlaces se adaptan a cómo los muestra T3.",
+    "alts": ["T3 Code a tamaño de móvil, tema claro, con una respuesta en chino", "T3 Code a tamaño de móvil, tema oscuro, con la misma respuesta"],
+    "note": "Capturas de la aplicación web de T3 a tamaño de móvil."
+  },
+  "privacy": {
+    "title": "El código se oculta antes",
+    "lead": "El código, las rutas, los enlaces y todo lo que parece una clave se sustituye por marcadores y luego vuelve intacto. La detección no es infalible: para trabajo confidencial, usa un traductor local.",
+    "steps": ["Tú escribes", "El traductor recibe", "El traductor devuelve", "El agente recibe"],
+    "table": ["Contenido", "Traductor", "Agente"],
+    "rows": [
+      ["Texto del chat", "Original", "Traducción"],
+      ["Código, rutas y enlaces del texto", "Marcador", "Original"],
+      ["Comandos, herramientas, permisos", "Nunca se envía", "Sin cambios"],
+      ["Adjuntos, imágenes, resultados", "Nunca se envía", "Sin cambios"]
+    ],
+    "note": "Si activas el contexto, el texto anterior del chat también llega al traductor."
+  },
+  "install": {
+    "title": "Tres pasos, la misma CLI",
+    "lead": "Necesitas Node.js 24 o posterior, una CLI con la sesión iniciada y un traductor: un modelo local, DeepSeek u otro servicio compatible con OpenAI. No hay dependencias de npm.",
+    "guide": "Leer la guía completa (en inglés)",
+    "steps": [
+      "{Descarga y descomprime la última versión} y abre un terminal en esa carpeta.",
+      "Configura tu traductor según la {guía} y ejecuta la comprobación sin conexión.",
+      "En T3, abre Settings → Providers y cambia el comando por la ruta que muestra la comprobación. Pruébalo primero en una sesión de prueba."
+    ],
+    "experimental": "Experimental",
+    "copy": "Copiar comando",
+    "copied": "Copiado",
+    "copyFailed": "Selecciona el comando para copiarlo"
+  },
+  "faq": {
+    "title": "Preguntas",
+    "items": [
+      ["¿Puedo hablar en un idioma distinto del chino?", "Todavía no. Puedes elegir entre ocho idiomas para el agente, pero tu lado es por ahora siempre chino simplificado."],
+      ["¿Cambia el inicio de sesión, los permisos o las aprobaciones?", "No. Tu CLI sigue gestionando la sesión, el modelo, la facturación, las herramientas y las aprobaciones. El complemento solo traduce el chat. No revisa el contenido ni decide permisos."],
+      ["¿Qué pasa si falla una traducción?", "Si tu mensaje no se puede traducir, se queda en T3 para que lo reintentes y nada sin traducir llega al modelo. Si no se puede traducir una respuesta, ves el original. La tarea puede haberse ejecutado ya, así que no hace falta enviarla otra vez."],
+      ["¿Cómo lo quito?", "En los ajustes de proveedores de T3, vuelve a poner el comando de la CLI original. Los chats anteriores no cambian."]
+    ]
+  },
+  "footer": { "note": "Proyecto independiente y experimental, sin relación con T3 ni con los proveedores de modelos.", "issues": "Informar de un problema", "releases": "Notas de versión" }
+}

@@ -1,0 +1,73 @@
+{
+  "file": "pt.html",
+  "name": "Português",
+  "title": "T3 Agent Translate · Converse em chinês com agentes de código",
+  "description": "Pergunte e leia em chinês no T3 Code. Codex, Claude Code ou Antigravity trabalha em inglês, em português ou em outros seis idiomas.",
+  "docs": "README.md",
+  "setupAnchor": "setup-on-the-host",
+  "nav": { "label": "Principal", "demo": "Demo", "privacy": "O que é traduzido", "install": "Instalação", "docs": "Docs", "language": "Idioma da página", "skip": "Ir para o conteúdo" },
+  "hero": {
+    "line1": "Você conversa em chinês.",
+    "line2": "Seu agente trabalha em {language}.",
+    "lead": "Um plugin de tradução para o T3 Code. Você pergunta e lê em chinês, e a CLI que você já usa faz o trabalho.",
+    "install": "Instalar",
+    "watch": "Ver a demo",
+    "alt": "Dois terminais retrô, um creme e outro azul, ligados por um cabo espiral laranja",
+    "pick": "Idioma do agente"
+  },
+  "languages": { "en": "inglês", "ja": "japonês", "ko": "coreano", "de": "alemão", "fr": "francês", "es": "espanhol", "pt": "português", "ru": "russo" },
+  "demo": {
+    "title": "Uma conversa real",
+    "lead": "A tela creme mostra o T3 Code e a azul, o texto que o agente recebe e escreve no mesmo momento.",
+    "you": "O que você vê no T3",
+    "agent": "O lado do agente",
+    "play": "Reproduzir o vídeo da demo",
+    "steps": ["Você pergunta em chinês", "O agente responde em inglês e não altera nada", "Você pede a correção", "Corrigido, e os testes passam"],
+    "in": "Recebido",
+    "out": "Escrito",
+    "note": "Gravado com o T3 Code, o plugin e o Codex reais. As esperas foram encurtadas. O projeto de exemplo é fictício."
+  },
+  "phone": {
+    "title": "Em chinês também no celular",
+    "lead": "O plugin roda no computador que hospeda o T3, então um celular conectado mostra a mesma tradução. Negrito, código, tabelas e links seguem a forma como o T3 os exibe.",
+    "alts": ["T3 Code em tamanho de celular, tema claro, com uma resposta em chinês", "T3 Code em tamanho de celular, tema escuro, com a mesma resposta"],
+    "note": "Capturas do aplicativo web do T3 em tamanho de celular."
+  },
+  "privacy": {
+    "title": "O código é coberto antes",
+    "lead": "Código, caminhos, links e tudo o que parece uma chave viram marcadores e depois voltam intactos. A detecção não é infalível: para trabalho confidencial, use um tradutor local.",
+    "steps": ["Você digita", "O tradutor recebe", "O tradutor devolve", "O agente recebe"],
+    "table": ["Conteúdo", "Tradutor", "Agente"],
+    "rows": [
+      ["Texto da conversa", "Original", "Tradução"],
+      ["Código, caminhos e links no texto", "Marcador", "Original"],
+      ["Comandos, ferramentas, aprovações", "Nunca enviado", "Sem alteração"],
+      ["Anexos, imagens, resultados", "Nunca enviado", "Sem alteração"]
+    ],
+    "note": "Com o contexto ativado, o texto anterior da conversa também vai para o tradutor."
+  },
+  "install": {
+    "title": "Três passos, a mesma CLI",
+    "lead": "Você precisa do Node.js 24 ou mais recente, de uma CLI com login feito e de um tradutor: um modelo local, o DeepSeek ou outro serviço compatível com a OpenAI. Não há dependências do npm.",
+    "guide": "Ler o guia completo (em inglês)",
+    "steps": [
+      "{Baixe e extraia a versão mais recente} e abra um terminal nessa pasta.",
+      "Configure seu tradutor conforme o {guia} e execute a verificação offline.",
+      "No T3, abra Settings → Providers e troque o comando pelo caminho mostrado na verificação. Teste primeiro em uma sessão separada."
+    ],
+    "experimental": "Experimental",
+    "copy": "Copiar comando",
+    "copied": "Copiado",
+    "copyFailed": "Selecione o comando para copiar"
+  },
+  "faq": {
+    "title": "Perguntas",
+    "items": [
+      ["Posso conversar em outro idioma além do chinês?", "Ainda não. Há oito idiomas para o agente, mas o seu lado é, por enquanto, sempre em chinês simplificado."],
+      ["O login, as permissões ou as aprovações mudam?", "Não. Sua CLI continua cuidando do login, do modelo, da cobrança, das ferramentas e das aprovações. O plugin só traduz a conversa. Ele não avalia o conteúdo nem decide permissões."],
+      ["E se uma tradução falhar?", "Se a sua mensagem não puder ser traduzida, ela fica no T3 para você tentar de novo e nada sem tradução chega ao modelo. Se uma resposta não puder ser traduzida, você vê o original. A tarefa pode já ter sido executada, então não é preciso enviá-la outra vez."],
+      ["Como remover?", "Nas configurações de provedores do T3, volte o comando para a CLI original. As conversas antigas não mudam."]
+    ]
+  },
+  "footer": { "note": "Projeto independente e experimental, sem vínculo com o T3 ou com os provedores de modelos.", "issues": "Relatar um problema", "releases": "Notas de versão" }
+}

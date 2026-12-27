@@ -58,3 +58,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Homepage fonts
+
+These files are used only by the project homepage in `docs/`. The wrappers do not use them.
+
+- [Fusion Pixel Font](https://github.com/TakWolf/fusion-pixel-font) by TakWolf, with parts from Ark Pixel, Cubic 11 and Galmuri. `site/fonts.py` keeps only the characters the headlines need. SIL Open Font License 1.1 and the license texts in `docs/assets/fonts/LICENSE-fusion-pixel.txt`.
+- [IBM Plex Sans and IBM Plex Mono](https://github.com/IBM/plex) by IBM Corp., unmodified files from the Fontsource packages. SIL Open Font License 1.1, see `docs/assets/fonts/LICENSE-ibm-plex.txt`.

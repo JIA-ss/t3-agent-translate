@@ -1,0 +1,10 @@
+{
+  "en": { "screen": "A", "request": "Only inspect {file}. Do not modify any files." },
+  "ja": { "screen": "あ", "request": "{file} の確認だけを行ってください。ファイルは変更しないでください。" },
+  "ko": { "screen": "한", "request": "{file}만 확인하고 파일은 수정하지 마세요." },
+  "de": { "screen": "Ä", "request": "Prüfe nur {file}. Ändere keine Dateien." },
+  "fr": { "screen": "É", "request": "Examine uniquement {file}. Ne modifie aucun fichier." },
+  "es": { "screen": "Ñ", "request": "Revisa solo {file}. No modifiques ningún archivo." },
+  "pt": { "screen": "Ã", "request": "Verifique apenas {file}. Não altere nenhum arquivo." },
+  "ru": { "screen": "Я", "request": "Проверь только {file}. Не изменяй файлы." }
+}

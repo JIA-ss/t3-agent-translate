@@ -24,6 +24,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "site": "node site/build.mjs",
     "smoke:claude": "node test/smoke-claude.mjs",
     "smoke:claude-tools": "node test/smoke-claude-tools.mjs",
     "smoke:codex": "node test/smoke-codex.mjs",

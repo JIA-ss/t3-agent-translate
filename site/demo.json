@@ -1,0 +1,26 @@
+{
+  "steps": [
+    {
+      "at": 4.76,
+      "from": 0,
+      "kind": "in",
+      "text": "Only check `src/price.ts` and find out why the amount after the discount is wrong. Do not modify any files yet."
+    },
+    {
+      "at": 6.95,
+      "kind": "out",
+      "text": "- **Cause:** `discountedTotal` rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.\n- **Example:** `1998 × 85% = 1698.3`; rounding to `1698` then multiplying by `3` gives `5094` cents, versus expected `5095` when rounding the line total once."
+    },
+    {
+      "at": 13.88,
+      "from": 11.4,
+      "kind": "in",
+      "text": "Fix it, then run the tests."
+    },
+    {
+      "at": 16.72,
+      "kind": "out",
+      "text": "- **Fix:** Round the discounted line total once after multiplying by quantity.\n- **Tests:** `node --test` passed; 3 tests, 0 failures."
+    }
+  ]
+}

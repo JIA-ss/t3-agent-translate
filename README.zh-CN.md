@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://jia-ss.github.io/t3-agent-translate/">项目主页</a> ·
-  <a href="https://jia-ss.github.io/t3-agent-translate/#demo">交互示例</a> ·
+  <a href="https://jia-ss.github.io/t3-agent-translate/#demo">演示视频</a> ·
   <a href="#接入步骤">快速安装</a> ·
   <a href="https://github.com/JIA-ss/t3-agent-translate/releases/latest">下载</a> ·
   <a href="README.md">English</a>
@@ -28,7 +28,11 @@
 | 提问 | 只检查 `main.ts`，不要修改文件。 | Only inspect `main.ts`. Do not modify any files. |
 | 回复 | 我在 `main.ts` 里发现了一个未使用的变量。文件未改动。 | I found an unused variable in `main.ts`. No files were changed. |
 
-这是预设示例。[切换智能体语言](https://jia-ss.github.io/t3-agent-translate/#demo)可以对照文件名和操作限制。
+<p align="center">
+  <a href="https://jia-ss.github.io/t3-agent-translate/#demo"><img src="docs/assets/demo.webp" width="620" alt="T3 Code 对话录屏：用中文提了两个要求，回复都是中文"></a>
+</p>
+
+这是 T3 Code 配合插件和 Codex 的实录，等待时间已剪短。[项目主页](https://jia-ss.github.io/t3-agent-translate/#demo)会同步显示智能体收到和写出的英文原文。
 
 > [!IMPORTANT]
 > **翻译服务会收到对话正文。** 启用上下文后，还可能发送历史原文和摘要。项目规则、工具结果、文件和审批仍有各自的传输路径。敏感对话建议选用本地翻译服务，切勿粘贴密钥。[查看行为和限制](#行为和限制)

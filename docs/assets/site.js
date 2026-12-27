@@ -1,69 +1,96 @@
-// Static examples only. Choosing a language never submits a prompt.
-const samples = {
-  en: [
-    'Only inspect main.ts. Do not modify any files.',
-    'I found an unused variable in main.ts. No files were changed.',
-  ],
-  ja: [
-    'main.ts の確認だけを行ってください。ファイルは変更しないでください。',
-    'main.ts に未使用の変数がありました。ファイルは変更していません。',
-  ],
-  ko: [
-    'main.ts만 확인하고 파일은 수정하지 마세요.',
-    'main.ts에서 사용하지 않는 변수를 찾았습니다. 파일은 수정하지 않았습니다.',
-  ],
-  de: [
-    'Prüfe nur main.ts. Ändere keine Dateien.',
-    'Ich habe in main.ts eine ungenutzte Variable gefunden. Keine Dateien wurden geändert.',
-  ],
-  fr: [
-    'Examine uniquement main.ts. Ne modifie aucun fichier.',
-    'J’ai trouvé une variable inutilisée dans main.ts. Aucun fichier n’a été modifié.',
-  ],
-  es: [
-    'Revisa solo main.ts. No modifiques ningún archivo.',
-    'Encontré una variable sin usar en main.ts. No se modificó ningún archivo.',
-  ],
-  pt: [
-    'Verifique apenas main.ts. Não altere nenhum arquivo.',
-    'Encontrei uma variável não utilizada em main.ts. Nenhum arquivo foi alterado.',
-  ],
-  ru: [
-    'Проверь только main.ts. Не изменяй файлы.',
-    'В main.ts есть неиспользуемая переменная. Файлы остались без изменений.',
-  ],
-};
 const byId = (id) => document.getElementById(id);
-function showExample() {
-  const lang = byId('language').value;
-  byId('tag').textContent = lang.toUpperCase();
-  ['request', 'reply'].forEach((id, i) => {
-    const [start, end] = samples[lang][i].split('main.ts');
-    const code = document.createElement('code');
-    code.textContent = 'main.ts';
-    byId(id).lang = lang;
-    byId(id).replaceChildren(start, code, end);
+
+// Page language. A deliberate choice is remembered, so the start page stops
+// following the browser's language.
+for (const select of document.querySelectorAll('[data-page-language]')) {
+  select.addEventListener('change', () => {
+    try {
+      localStorage.setItem('page-language', select.selectedOptions[0].dataset.code);
+    } catch {}
+    location.href = select.value + location.hash;
   });
 }
-byId('language').addEventListener('change', showExample);
-showExample();
+
+// Agent language: the headline, the blue screen and the example follow it.
+const keys = [...document.querySelectorAll('[name="agent"]')];
+function show(key) {
+  key.checked = true;
+  byId('work').textContent = key.dataset.work;
+  const glyph = byId('glyph');
+  glyph.textContent = key.dataset.screen;
+  glyph.classList.remove('switching');
+  void glyph.offsetWidth;
+  glyph.classList.add('switching');
+  for (const [target, tag, value] of [
+    [document.querySelector('[data-masked]'), 'mark', '⟦53cf1bf09b_0⟧'],
+    [document.querySelector('[data-final]'), 'code', 'src/price.ts'],
+  ]) {
+    const file = document.createElement(tag);
+    file.textContent = value;
+    const [before, after] = key.dataset.request.split('{file}');
+    target.lang = key.value;
+    target.replaceChildren(before, file, after);
+  }
+}
+// One tour through all languages after loading. Any choice ends it.
+let tour = null;
+const stop = () => clearInterval(tour);
+for (const key of keys) key.addEventListener('change', () => (stop(), show(key)));
+document.querySelector('.keyboard').addEventListener('pointerdown', stop);
+document.querySelector('.keyboard').addEventListener('focusin', stop);
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  let turn = 0;
+  tour = setInterval(() => {
+    if (document.hidden) return;
+    turn += 1;
+    show(keys[turn % keys.length]);
+    if (turn >= keys.length) stop();
+  }, 1700);
+}
+
+// Demo: the agent's text follows the film, and each step jumps to its moment.
+const film = byId('film');
+const log = byId('log');
+const steps = [...log.children];
+function follow() {
+  const now = steps.findLastIndex((step) => film.currentTime >= Number(step.dataset.at));
+  steps.forEach((step, i) => {
+    step.classList.toggle('past', i < now);
+    if (step.classList.toggle('now', i === now) && log.scrollHeight > log.clientHeight && log.dataset.at !== String(i)) {
+      log.dataset.at = i;
+      log.scrollTo({ top: step.offsetTop - log.offsetTop - 10 });
+    }
+  });
+}
+film.addEventListener('play', () => log.classList.add('playing'));
+film.addEventListener('ended', () => log.classList.remove('playing'));
+film.addEventListener('timeupdate', follow);
+film.addEventListener('seeking', follow);
+steps.forEach((step) =>
+  step.querySelector('button').addEventListener('click', () => {
+    const start = () => (film.currentTime = Number(step.dataset.from) + 0.01);
+    if (film.readyState) start();
+    else film.addEventListener('loadedmetadata', start, { once: true });
+    film.play();
+  })
+);
+document.querySelector('[data-play]').addEventListener('click', () => film.play());
+
+// Install command
 const commands = document.querySelectorAll('[data-cli]');
-const feedback = document.querySelector('.feedback');
+const copied = byId('copied');
 for (const button of commands) {
   button.addEventListener('click', () => {
-    for (const choice of commands) choice.setAttribute('aria-pressed', String(choice === button));
-    feedback.textContent = '';
+    for (const other of commands) other.setAttribute('aria-pressed', String(other === button));
+    copied.textContent = '';
     byId('command').textContent = 'node bin/doctor.mjs doctor ' + button.dataset.cli;
   });
 }
 byId('copy').addEventListener('click', async () => {
-  const zh = document.documentElement.lang === 'zh-CN';
-  const command = byId('command').textContent;
   try {
-    await navigator.clipboard.writeText(command);
-    if (command === byId('command').textContent) feedback.textContent = zh ? '已复制命令' : 'Command copied';
+    await navigator.clipboard.writeText(byId('command').textContent);
+    copied.textContent = copied.dataset.done;
   } catch {
-    feedback.textContent = zh ? '请选中上方命令手动复制' : 'Select the command above to copy it manually.';
+    copied.textContent = copied.dataset.failed;
   }
 });
-document.documentElement.classList.add('enhanced');

@@ -1,0 +1,73 @@
+{
+  "file": "fr.html",
+  "name": "Français",
+  "title": "T3 Agent Translate · Parler chinois aux agents de code",
+  "description": "Posez vos questions et lisez les réponses en chinois dans T3 Code. Codex, Claude Code ou Antigravity travaille en anglais, en français ou dans six autres langues.",
+  "docs": "README.md",
+  "setupAnchor": "setup-on-the-host",
+  "nav": { "label": "Navigation principale", "demo": "Démo", "privacy": "Ce qui est traduit", "install": "Installation", "docs": "Docs", "language": "Langue de la page", "skip": "Aller au contenu" },
+  "hero": {
+    "line1": "Vous parlez chinois.",
+    "line2": "Votre agent travaille en {language}.",
+    "lead": "Une extension de traduction pour T3 Code. Vous écrivez et lisez en chinois, votre CLI habituelle fait le travail.",
+    "install": "Installer",
+    "watch": "Voir la démo",
+    "alt": "Deux terminaux rétro, l’un crème et l’autre bleu, reliés par un câble spiralé orange",
+    "pick": "Langue de l’agent"
+  },
+  "languages": { "en": "anglais", "ja": "japonais", "ko": "coréen", "de": "allemand", "fr": "français", "es": "espagnol", "pt": "portugais", "ru": "russe" },
+  "demo": {
+    "title": "Une vraie conversation",
+    "lead": "L’écran crème montre T3 Code, l’écran bleu le texte que l’agent reçoit et écrit au même moment.",
+    "you": "Ce que vous voyez dans T3",
+    "agent": "Du côté de l’agent",
+    "play": "Lire la vidéo de démonstration",
+    "steps": ["Vous posez la question en chinois", "L’agent répond en anglais et ne modifie rien", "Vous demandez la correction", "Corrigé, les tests passent"],
+    "in": "Reçu",
+    "out": "Écrit",
+    "note": "Enregistré avec les vrais T3 Code, extension et Codex. Les temps d’attente sont raccourcis. Le projet d’exemple est fictif."
+  },
+  "phone": {
+    "title": "En chinois aussi sur téléphone",
+    "lead": "L’extension tourne sur l’ordinateur qui héberge T3. Un téléphone connecté affiche donc la même traduction. Le gras, le code, les tableaux et les liens suivent l’affichage de T3.",
+    "alts": ["T3 Code au format téléphone, thème clair, avec une réponse en chinois", "T3 Code au format téléphone, thème sombre, avec la même réponse"],
+    "note": "Captures de l’application web T3 au format téléphone."
+  },
+  "privacy": {
+    "title": "Le code est masqué avant",
+    "lead": "Le code, les chemins, les liens et tout ce qui ressemble à une clé sont remplacés par des repères, puis remis tels quels. La détection n’est pas infaillible : pour un travail sensible, utilisez une traduction locale.",
+    "steps": ["Vous écrivez", "Le traducteur reçoit", "Le traducteur renvoie", "L’agent reçoit"],
+    "table": ["Contenu", "Traducteur", "Agent"],
+    "rows": [
+      ["Texte de la conversation", "Original", "Traduction"],
+      ["Code, chemins et liens du texte", "Repère", "Original"],
+      ["Commandes, outils, approbations", "Jamais envoyé", "Inchangé"],
+      ["Fichiers joints, images, résultats", "Jamais envoyé", "Inchangé"]
+    ],
+    "note": "Si le contexte est activé, les messages précédents sont aussi envoyés au traducteur."
+  },
+  "install": {
+    "title": "Trois étapes, même CLI",
+    "lead": "Il vous faut Node.js 24 ou plus récent, une CLI connectée et un traducteur : modèle local, DeepSeek ou autre service compatible OpenAI. Aucune dépendance npm.",
+    "guide": "Lire le guide complet (en anglais)",
+    "steps": [
+      "{Téléchargez et décompressez la dernière version}, puis ouvrez un terminal dans ce dossier.",
+      "Renseignez votre traducteur en suivant le {guide}, puis lancez la vérification hors ligne.",
+      "Dans T3, ouvrez Settings → Providers et remplacez la commande par le chemin affiché. Essayez d’abord dans une session de test."
+    ],
+    "experimental": "Expérimental",
+    "copy": "Copier la commande",
+    "copied": "Copié",
+    "copyFailed": "Sélectionnez la commande pour la copier"
+  },
+  "faq": {
+    "title": "Questions",
+    "items": [
+      ["Puis-je écrire dans une autre langue que le chinois ?", "Pas encore. Vous avez le choix entre huit langues pour l’agent, mais votre côté est pour l’instant toujours en chinois simplifié."],
+      ["La connexion, les droits ou les approbations changent-ils ?", "Non. Votre CLI gère toujours la connexion, le modèle, la facturation, les outils et les approbations. L’extension traduit uniquement la conversation. Elle ne contrôle ni le contenu ni les droits."],
+      ["Que se passe-t-il si une traduction échoue ?", "Si votre message ne peut pas être traduit, il reste dans T3 pour un nouvel essai et rien de non traduit n’atteint le modèle. Si une réponse ne peut pas être traduite, vous voyez l’original. La tâche a peut-être déjà été exécutée, inutile de la renvoyer."],
+      ["Comment la retirer ?", "Dans les réglages de T3, remettez la commande de la CLI d’origine. Vos anciennes conversations ne changent pas."]
+    ]
+  },
+  "footer": { "note": "Projet indépendant et expérimental, sans lien avec T3 ni les fournisseurs de modèles.", "issues": "Signaler un problème", "releases": "Notes de version" }
+}
