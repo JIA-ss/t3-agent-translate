@@ -1,23 +1,11 @@
-// A T3 message can start with a note about who sent it. Never submit the
-// sender metadata to the translator or weaken "not the user".
-const id = '"[A-Za-z0-9%._:/-]{1,1024}"';
-const note = new RegExp(
-  '^\\[T3 Code: (?:the agent in T3 thread ' + id + '(?: on linked environment ' + id + ')? sent this message, not the user\\.' +
-    "|this message came through T3 Code's tools, not from the user typing in this chat\\." +
-    '|scheduled task ' + id + ' sent this prompt, not the user typing in this chat\\.)\\]\\r?\\n\\r?\\n' +
-    '(?:Act as the (?:test|review|design|research|general|implementation) sub-agent for this task\\.\\r?\\n\\r?\\n)?',
-  'u'
-);
+// A T3 message can start with a note about who sent it. That is T3's own
+// statement, so it stays exactly as written. A note with a Chinese title is
+// ordinary text: its wording must still reach the model in its language.
+const note =
+  /^\s*\[T3 Code: [^\r\n]*\](?:\r?\n\r?\n|\s*$)(?:Act as the [a-z]+ sub-agent for this task\.\r?\n\r?\n)?/;
 export function delegatedPrefix(text) {
   const prefix = note.exec(text)?.[0] ?? '';
-  if (
-    prefix &&
-    /(?:\[T3 Code:|<external_|<environment_context>|<INSTRUCTIONS>|# AGENTS\.md\b)/iu.test(
-      text.slice(prefix.length)
-    )
-  )
-    throw new Error('Nested machine frame');
-  return prefix;
+  return /\p{Script=Han}/u.test(prefix) ? '' : prefix;
 }
 
 // T3 forwards a child's displayed final answer as a new user envelope. One
@@ -29,7 +17,7 @@ const header =
 // Returns null unless the whole text is a sequence of T3 reports.
 export function completions(text) {
   const starts = [];
-  for (const { index } of text.matchAll(/(?:^|(?<=\n\n))Delegated task /g)) {
+  for (const { index } of text.matchAll(/(?:^|(?<=\n\r?\n))Delegated task /g)) {
     header.lastIndex = index;
     const match = header.exec(text);
     // The displayed suffix must belong to the same task as the thread.

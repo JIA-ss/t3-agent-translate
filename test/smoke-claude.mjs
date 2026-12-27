@@ -23,7 +23,7 @@ const chat = [
     '还有什么变化？',
     'What else changed?',
     'I removed the blue-stripe pattern from `kite.svg`.',
-    '我从 `kite.svg` 中移除了 blue-stripe 图案。',
+    '我从 `kite.svg` 中移除了蓝色条纹图案。',
   ],
   ['查看图片', 'Describe this picture.', original, original],
   ['再说一次', 'Repeat it.', 'The service recovered.', '服务已恢复。'],
@@ -83,8 +83,8 @@ const api = await loopback({
       const last = body.messages.at(-1).content.split('\n').at(-1);
       requests.push(body.messages);
       if (last.startsWith('I removed the ')) {
-        const [pattern, file] = last.match(/⟦[^⟧]+⟧/g) ?? [];
-        return completion(res, `我从 ${file} 中移除了 ${pattern} 图案。`);
+        const [file] = last.match(/⟦[^⟧]+⟧/g) ?? [];
+        return completion(res, `我从 ${file} 中移除了蓝色条纹图案。`);
       }
       if (!dict.has(last) || last === original) {
         res.writeHead(503);
@@ -178,15 +178,16 @@ try {
   assert.equal(reviews.length, 0);
   assert.equal(drafts.length, chat.length - 1);
   assert.equal(model.length, chat.length);
-  assert.equal(requests.length, chat.length * 2);
+  // Each of the two simulated outages costs one extra attempt.
+  assert.equal(requests.length, chat.length * 2 + 2);
   assert.ok(!JSON.stringify([requests, drafts, reviews]).includes(png));
   assert.ok(!JSON.stringify(model).includes('模拟翻译中断'));
-  assert.equal(requests.filter((m) => m.at(-1).content.endsWith(original)).length, 1);
+  assert.equal(requests.filter((m) => m.at(-1).content.endsWith(original)).length, 2);
   assert.doesNotMatch(
     JSON.stringify([requests, drafts, reviews]),
     /delegated-task|暂不可用|translation unavailable/
   );
-  assert.doesNotMatch(JSON.stringify([requests, drafts]), /kite\.svg|blue-stripe/);
+  assert.doesNotMatch(JSON.stringify([requests, drafts]), /kite\.svg/);
   assert.doesNotMatch(JSON.stringify([requests, drafts, model]), /它的尾巴/);
   assert.ok(model.every((x) => x.stream));
   console.log(

@@ -28,7 +28,7 @@ export async function runProcess({
   prepare,
   wrapperPaths = [],
 }) {
-  let child, prepared, killTimer, eofTimer, signalled;
+  let child, prepared, requests, responses, killTimer, eofTimer, signalled;
   let finished = false,
     failed = false;
   const workers = [];
@@ -50,8 +50,21 @@ export async function runProcess({
       killTimer.unref();
     }
   };
+  const abort = async () => {
+    requests?.abort();
+    responses?.abort();
+    try {
+      await prepared?.abort?.();
+    } catch {
+      report('abort_failed');
+    }
+  };
   const stop = (signal) => {
-    signalled ??= signal;
+    if (!signalled) {
+      signalled = signal;
+      clearTimeout(eofTimer);
+      if (prepared) abort();
+    }
     terminate(signal);
   };
   const onTerm = () => stop('SIGTERM');
@@ -86,7 +99,10 @@ export async function runProcess({
       if (actual === resolved) throw new Error('recursive_wrapper');
     }
     prepared = await prepare?.();
-    if (signalled) return 128 + (osConstants.signals[signalled] ?? 1);
+    if (signalled) {
+      abort();
+      return 128 + (osConstants.signals[signalled] ?? 1);
+    }
     const launchArgs = prepared?.args ?? args;
     if (
       usesWindowsCommandShell(executable) &&
@@ -101,6 +117,7 @@ export async function runProcess({
       env: prepared?.env ?? env,
     });
     child.once('exit', () => {
+      clearTimeout(eofTimer);
       if (ownGroup) terminate('SIGTERM');
     });
     const exited = new Promise((resolve, reject) => {
@@ -110,20 +127,23 @@ export async function runProcess({
     // A private SDK callback is answered in the opposite direction, without
     // exposing it to the host or interleaving writes within a JSON line.
     const send = (stream, message) => stream.push(Buffer.from(JSON.stringify(message) + '\n'));
-    const responses =
-      prepared?.rewriteOutput &&
-      new JsonLines(prepared.rewriteOutput, undefined, (message) => send(requests, message));
-    const requests =
-      prepared?.rewriteInput &&
-      new JsonLines(prepared.rewriteInput, undefined, (message) => send(responses, message));
-    pump(
-      prepared?.rewriteInput ? pipeline(input, requests, child.stdin) : pipeline(input, child.stdin),
-      true
-    );
+    if (prepared?.rewriteOutput)
+      responses = new JsonLines(prepared.rewriteOutput, undefined, (message) => send(requests, message), {
+        output: true,
+        report,
+      });
+    if (prepared?.rewriteInput)
+      requests = new JsonLines(prepared.rewriteInput, undefined, (message) => send(responses, message), {
+        urgent: prepared.urgentInput,
+        report,
+      });
+    pump(requests ? pipeline(input, requests, child.stdin) : pipeline(input, child.stdin), true);
     child.stdin.once('finish', () => {
-      if (!prepare) return;
-      eofTimer ??= setTimeout(() => stop('SIGTERM'), 2000);
+      if (!prepare || signalled || child.exitCode !== null || child.signalCode !== null) return;
+      // Measure silence at the child, before any potentially slow output rewrite.
+      eofTimer = setTimeout(() => stop('SIGTERM'), prepared?.drainMs ?? 2000);
       eofTimer.unref();
+      child.stdout.on('data', () => eofTimer.refresh());
     });
     pump(
       responses

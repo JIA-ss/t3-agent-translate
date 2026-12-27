@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readdir, readFile, stat } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { chmod, mkdtemp, rm, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createHistory, rememberReplay } from '../src/history.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
 
@@ -23,6 +25,7 @@ function fixture(context = {}, handler, provider = 'codex') {
       .replaceAll('运行', 'Run')
       .replaceAll('Ready', '就绪');
     const content = await (handler?.({ body, last, basic }) ?? basic);
+    if (content instanceof Response) return content;
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
   return { translate, calls };
@@ -74,7 +77,7 @@ test('errors never enter history and duplicate events and replays do not append'
   const { translate, calls } = fixture({}, ({ basic }) => {
     if (fail) {
       fail = false;
-      throw Error('offline');
+      return new Response(null, { status: 401 });
     }
     return basic;
   });
@@ -151,7 +154,7 @@ test('an invalid translation is retried without history, never transmitted as so
   assert.doesNotMatch(JSON.stringify(a.calls[3]), /中文未翻译/);
   const b = fixture({}, () => '错误');
   await assert.rejects(b.translate('检查', 'in', yes));
-  assert.equal(b.calls.length, 2);
+  assert.equal(b.calls.length, 3);
 });
 
 test('reordered display literals keep their identities on replay after restart and compaction', async (t) => {
@@ -195,9 +198,9 @@ test('concurrent writers cannot silently replace history after a restart', async
   await notify;
   await fast.translate('运行', 'in', yes);
   resume();
-  await assert.rejects(a, /concurrently/);
+  assert.equal(await a, 'Check');
   await fast.translate('Ready', 'out', yes);
-  assert.doesNotMatch(JSON.stringify(fast.calls[1]), /检查/);
+  assert.deepEqual(fast.calls[1].messages.slice(1, -1).map((m) => m.content), ['运行', '检查']);
   fast.translate.close();
   slow.translate.close();
 });
@@ -232,12 +235,13 @@ test('already-target text joins context, but inline media, code and secrets cann
   const a = fixture();
   await a.translate('Already English', 'in', yes);
   await a.translate('已完成', 'out', yes);
-  await assert.rejects(a.translate('检查 data:image/png;base64,dummy-data', 'in', yes));
+  const media = 'data:image/png;base64,dummy-data';
+  assert.equal(await a.translate('检查 ' + media, 'in', yes), 'Check ' + media);
   const synthetic = 'Bearer ' + 'x'.repeat(28);
   assert.equal(await a.translate('检查 ' + synthetic, 'in', yes), 'Check ' + synthetic);
   await a.translate('检查', 'in', yes);
-  assert.equal(a.calls.length, 2);
-  assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx/);
+  assert.equal(a.calls.length, 3);
+  assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx|dummy-data|data:image/);
   assert.deepEqual(a.calls[0].messages.slice(1, -1), [
     { role: 'user', content: 'Already English' },
     { role: 'assistant', content: '已完成' },
@@ -268,23 +272,211 @@ test('unseen replay is translated once in isolation and kept out of live history
   assert.doesNotMatch(JSON.stringify(a.calls[2]), /Ready|就绪/);
 });
 
-test('display rate pairs replay by key after reopening without exposing rates or product names', async (t) => {
+test('visible rate pairs replay after reopening with private identifiers still masked', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'translate-rate-pairs-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
-  const text = 'The factor is 0.05x for Ruby 2.4.';
+  const text = 'The factor is 0.05x for Ruby 2.4 in `privateFile`.';
   const meta = { ...yes, eventId: 'rate' };
   const test = fixture({ stateDir }, ({ last }) => {
-    const [factor, product] = last.match(/⟦[^⟧]+⟧/g);
-    return `${product} 的倍率是 ${factor}。`;
+    const [file] = last.match(/⟦[^⟧]+⟧/g);
+    return file + ' 中 Ruby 2.4 的倍率是 0.05x。';
   });
-  const expected = 'Ruby 2.4 的倍率是 0.05x。';
+  const expected = '`privateFile` 中 Ruby 2.4 的倍率是 0.05x。';
   assert.equal(await test.translate(text, 'out', meta), expected);
   test.translate.close();
   const next = fixture({ stateDir });
   assert.equal(await next.translate(text, 'out', { ...meta, replay: true }), expected);
   assert.equal(next.calls.length, 0);
   next.translate.close();
-  assert.doesNotMatch(JSON.stringify(test.calls), /Ruby|0\.05x|2\.4/);
+  assert.match(test.calls[0].messages.at(-1).content, /0\.05x for Ruby 2\.4/);
+  assert.doesNotMatch(JSON.stringify(test.calls), /privateFile/);
   for (const file of await readdir(stateDir))
-    assert.doesNotMatch((await readFile(join(stateDir, file))).toString(), /Ruby|0\.05x|2\.4/);
+    assert.doesNotMatch((await readFile(join(stateDir, file))).toString(), /privateFile/);
+});
+
+async function storage(t) {
+  const stateDir = await mkdtemp(join(tmpdir(), 'translation-fault-'));
+  const file = join(stateDir, 'translation-history.sqlite');
+  const handles = [];
+  t.after(async () => {
+    for (const handle of handles.reverse()) handle.close();
+    await chmod(stateDir, 0o700);
+    await rm(stateDir, { recursive: true, force: true });
+  });
+  function track(handle) {
+    handles.push(handle);
+    return handle;
+  }
+  return {
+    stateDir,
+    file,
+    open: () => track(createHistory({ context: { stateDir, compaction: 'follow' } })),
+    db: () => track(new DatabaseSync(file)),
+  };
+}
+const entry = (source, event = null) => ({ source, target: source, role: 'user', hash: source, event });
+const sources = (entries) => entries.map((p) => p.source);
+const append = (history, source, id = 'chat') =>
+  history.use(id, (tx) => {
+    tx.state.pairs.push(entry(source));
+    tx.dirty = true;
+    return source;
+  });
+const read = (history, id = 'chat') => history.use(id, (tx) => tx.state);
+
+test('unopenable stores stay untouched, warn once without details and retain in-memory context', async (t) => {
+  const messages = [];
+  t.mock.method(process.stderr, 'write', (line) => messages.push(line));
+  async function check(store) {
+    const h = store.open();
+    assert.deepEqual((await read(h)).pairs, []);
+    assert.equal(await append(h, 'secret message'), 'secret message');
+    assert.deepEqual(sources((await read(h)).pairs), ['secret message']);
+  }
+  const bad = await storage(t);
+  await writeFile(bad.file, 'private garbage', { mode: 0o600 });
+  await check(bad);
+  assert.equal(await readFile(bad.file, 'utf8'), 'private garbage');
+  if (process.platform !== 'win32') {
+    for (const mode of [0o500, 0o755]) {
+      const dir = await storage(t);
+      await chmod(dir.stateDir, mode);
+      await check(dir);
+      assert.deepEqual(await readdir(dir.stateDir), []);
+    }
+    for (const mode of [0o400, 0o644]) {
+      const store = await storage(t);
+      await append(store.open(), 'existing');
+      await chmod(store.file, mode);
+      await check(store);
+      await chmod(store.file, 0o600);
+      assert.deepEqual(sources((await read(store.open())).pairs), ['existing']);
+    }
+  }
+  assert.deepEqual(messages, ['t3-agent-translate: history storage unavailable.\n']);
+});
+
+test('exclusive lock bounds startup and live reads, then pending writes merge with durable history', async (t) => {
+  const store = await storage(t);
+  const h = store.open();
+  await append(h, 'original');
+  const db = store.db();
+  db.exec('BEGIN EXCLUSIVE');
+  const start = performance.now();
+  const offline = store.open();
+  await append(offline, 'memory only');
+  assert.ok(performance.now() - start < 750);
+  const live = performance.now();
+  assert.deepEqual((await read(h)).pairs, []);
+  assert.equal(await append(h, 'while locked'), 'while locked');
+  assert.deepEqual(sources((await read(h)).pairs), ['while locked']);
+  assert.ok(performance.now() - live < 750);
+  db.exec('ROLLBACK');
+  await append(h, 'later');
+  assert.deepEqual(sources((await read(offline)).pairs), ['memory only']);
+  assert.deepEqual(sources((await read(store.open())).pairs), ['original', 'while locked', 'later']);
+});
+
+test('failed checkpoints survive rollback of later work, and retry without duplicating old entries', async (t) => {
+  const store = await storage(t);
+  const a = store.open(),
+    b = store.open(),
+    db = store.db();
+  await append(a, 'first');
+  await assert.rejects(
+    a.use('chat', (tx) => {
+      db.exec('BEGIN EXCLUSIVE');
+      tx.state.pairs.push(entry('checkpoint'));
+      tx.checkpoint();
+      tx.state.pairs.push(entry('discard'));
+      throw Error('translation failed');
+    }),
+    /translation failed/
+  );
+  db.exec('ROLLBACK');
+  assert.deepEqual(sources((await read(a)).pairs), ['first', 'checkpoint']);
+  await append(b, 'peer');
+  await append(a, 'retry');
+  assert.deepEqual(sources((await read(b)).pairs), ['first', 'peer', 'checkpoint', 'retry']);
+  await a.clear('chat');
+  assert.deepEqual(await read(store.open()), { pairs: [], archive: [] });
+});
+
+test('malformed payloads are isolated by session and repaired by the next write', async (t) => {
+  const store = await storage(t);
+  const h = store.open();
+  await append(h, 'old');
+  await append(h, 'safe', 'other');
+  const key = await h.use('chat', (tx) => tx.key);
+  const damage = store.db().prepare('UPDATE history SET payload=? WHERE scope=?');
+  const invalid = [
+    null,
+    { ...entry('bad'), role: 'system' },
+    { ...entry('bad'), target: 2 },
+    { ...entry('bad'), source: [] },
+    { ...entry('bad'), hash: {} },
+  ];
+  for (const payload of [
+    '{',
+    'null',
+    '{}',
+    '{"pairs":[],"archive":{}}',
+    ...invalid.flatMap((p) =>
+      ['pairs', 'archive'].map((field) => JSON.stringify({ pairs: [], archive: [], [field]: [p] }))
+    ),
+    '{"pairs":[],"archive":[],"completed":{}}',
+    '{"pairs":[],"archive":[],"summary":true}',
+  ]) {
+    damage.run(payload, key);
+    assert.deepEqual(await read(h), { pairs: [], archive: [] });
+    await append(h, 'repaired');
+    assert.deepEqual(sources((await read(h)).pairs), ['repaired']);
+  }
+  assert.deepEqual(sources((await read(h, 'other')).pairs), ['safe']);
+});
+
+test('each stale checkpoint adds only new pairs and replays, preserving peer metadata', async (t) => {
+  const store = await storage(t);
+  const a = store.open(),
+    b = store.open();
+  await append(a, 'original');
+  const lease = Date.now() + 60000;
+  await a.use('chat', async (tx) => {
+    rememberReplay(tx.state, tx.state.pairs.splice(0));
+    tx.state.pairs.push(entry('repeat'), entry('same', 'event'));
+    rememberReplay(tx.state, [entry('late replay')]);
+    await b.use('chat', (peer) => {
+      peer.state.pairs.push(entry('repeat'), entry('same', 'event'));
+      rememberReplay(peer.state, [entry('peer replay')]);
+      peer.state.claimUntil = lease;
+      peer.state.summary = 'peer summary';
+      peer.dirty = true;
+    });
+    tx.checkpoint();
+    await append(b, 'second peer');
+    tx.state.pairs.push(entry('last'));
+    tx.dirty = true;
+  });
+  const result = await read(b);
+  assert.deepEqual(sources(result.pairs), ['original', 'repeat', 'same', 'repeat', 'second peer', 'last']);
+  assert.deepEqual(sources(result.archive), ['peer replay', 'late replay']);
+  assert.equal(result.summary, 'peer summary');
+  assert.equal(result.claimUntil, lease);
+});
+
+test('repeated revision conflicts fall back to memory and retry on the next write', async (t) => {
+  const store = await storage(t);
+  const h = store.open();
+  await append(h, 'original');
+  const db = store.db();
+  db.exec(`CREATE TRIGGER conflict BEFORE UPDATE OF payload ON history BEGIN
+    UPDATE history SET revision = revision + 1 WHERE scope = OLD.scope;
+    SELECT RAISE(IGNORE);
+  END`);
+  assert.equal(await append(h, 'held'), 'held');
+  assert.deepEqual(sources((await read(h)).pairs), ['original', 'held']);
+  assert.equal(db.prepare('SELECT revision FROM history').get().revision, 4);
+  db.exec('DROP TRIGGER conflict');
+  await append(h, 'after');
+  assert.deepEqual(sources((await read(store.open())).pairs), ['original', 'held', 'after']);
 });

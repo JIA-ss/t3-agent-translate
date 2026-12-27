@@ -38,13 +38,14 @@ function open() {
       assert.ok(history.some((m) => m.content.includes('术语指的是')));
       assert.deepEqual(history.at(-1), prev.at(-1));
     } else if (prev) assert.deepEqual(history, prev);
-    const inbound = latest.startsWith('Translate into English');
+    const inbound = latest.includes('Translate into English');
     prior.set(here, [...history, { role: inbound ? 'user' : 'assistant', content: body }]);
     processed++;
     const markers = body.match(/⟦[^⟧]*⟧/g) ?? [];
     const content = [
       inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
       ...markers,
+      ...(body.replace(/⟦[^⟧]*⟧/g, ' ').match(/\d+/g) ?? []),
     ].join(' ');
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
@@ -110,13 +111,14 @@ function followOpen() {
     }
     requests++;
     const context = messages.slice(1, -1);
-    const inbound = messages.at(-1).content.startsWith('Translate into English');
+    const inbound = messages.at(-1).content.includes('Translate into English');
     if (expected) assert.ok(context[0].content.endsWith(expected));
     assert.ok(context.length <= 200);
     const markers = messages.at(-1).content.match(/⟦[^⟧]*⟧/g) ?? [];
     const content = [
       inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
       ...markers,
+      ...(messages.at(-1).content.replace(/⟦[^⟧]*⟧/g, ' ').match(/\d+/g) ?? []),
     ].join(' ');
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });

@@ -93,7 +93,9 @@ try {
   assert.equal(error.error.code, -32008);
   assert.match(error.error.message, /翻译服务暂不可用.*未发送.*重试/);
   assert.equal(model.length, 2);
-  assert.deepEqual(translated, [...dictionary.keys(), '模拟故障']);
+  // An outage is confirmed by one repeated request, identical to the first.
+  assert.deepEqual(translated, [...dictionary.keys(), '模拟故障', '模拟故障']);
+  assert.deepEqual(requests.pop(), requests.at(-1));
   assert.deepEqual(
     requests.map((row) => row.length),
     [2, 3, 4, 5, 6]

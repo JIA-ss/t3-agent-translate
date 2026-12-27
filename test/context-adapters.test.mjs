@@ -51,7 +51,7 @@ function bridge(name) {
     const { messages } = JSON.parse(opts.body);
     calls.push(messages);
     const q = messages.at(-1).content.split('\n').at(-1);
-    if (q === '故障') throw Error('unavailable');
+    if (q === '故障') return new Response(null, { status: 401 });
     const content = {
       检查: 'Inspect',
       Ready: '就绪',
@@ -90,7 +90,7 @@ for (const [name, format] of Object.entries(formats)) {
     a.close();
   });
   test(
-    name + ' rejects unrecognized image shapes before translation and rolls back partial input on error',
+    name + ' handles image blocks by protocol and rolls back a partial input on error',
     async () => {
       const a = bridge(name);
       async function blocked(parts) {
@@ -98,10 +98,19 @@ for (const [name, format] of Object.entries(formats)) {
         if (name === 'claude') assert.equal((await run()).message.is_error, true);
         else assert.equal((await run()).message.error.code, -32008);
       }
-      await blocked([text('检查'), { type: 'image', url: 'data:image/png;base64,xyz' }]);
-      assert.equal(a.calls.length, 0);
+      const image = { type: 'image', url: 'data:image/png;base64,xyz' };
+      if (name === 'claude') {
+        const out = await a.rewriteInput(format.ask('images', [text('检查'), structuredClone(image)]));
+        assert.deepEqual(out.message.content, [text('Inspect'), image]);
+        assert.doesNotMatch(JSON.stringify(a.calls), /data:image/);
+        await a.rewriteOutput({ type: 'result', session_id: 'images', subtype: 'success' });
+      } else {
+        await blocked([text('检查'), image]);
+        assert.equal(a.calls.length, 0);
+      }
+      const before = a.calls.length;
       await blocked([text('临时片段'), text('故障')]);
-      assert.equal(a.calls.length, 2, 'the second part must reach the simulated outage');
+      assert.equal(a.calls.length - before, 2, 'the second part must reach the simulated outage');
       await a.rewriteInput(format.ask('abc', [text('继续')]));
       assert.equal(a.calls.at(-1).length, 2);
       a.close();
@@ -109,25 +118,30 @@ for (const [name, format] of Object.entries(formats)) {
   );
 }
 
-test('Claude associates only a single pending first input with the subsequent system/init', async () => {
+test('Claude associates its first input with init and keeps completed turns out of other sessions', async () => {
   const a = bridge('claude'),
     f = formats.claude;
   await a.rewriteInput(f.ask('', [text('检查')]));
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'first' });
   await a.rewriteOutput(f.answer('first', 'Ready'));
   assert.deepEqual(a.calls[1].slice(1, -1), [{ role: 'user', content: '检查' }]);
+  await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 'first' });
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'second' });
   await a.rewriteInput(f.ask('second', [text('继续')]));
   assert.equal(a.calls[2].length, 2);
   a.close();
 });
-test('Claude never binds ambiguous pending messages to another session', async () => {
+test('Claude stages all prompts before the first init and commits them together', async () => {
   const a = bridge('claude'),
     f = formats.claude;
   await a.rewriteInput(f.ask('', [text('检查')]));
   await a.rewriteInput(f.ask('', [text('再试')]));
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'new' });
   await a.rewriteOutput(f.answer('new', 'Ready'));
-  assert.equal(a.calls.at(-1).length, 2);
+  const pending = [{ role: 'user', content: '检查' }, { role: 'user', content: '再试' }];
+  assert.deepEqual(a.calls.at(-1).slice(1, -1), pending);
+  await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 'new' });
+  await a.rewriteInput(f.ask('new', [text('继续')]));
+  assert.deepEqual(a.calls.at(-1).slice(1, -1), [...pending, { role: 'assistant', content: 'Ready' }]);
   a.close();
 });

@@ -4,6 +4,8 @@ import { chmod, lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { createAdapter } from '../src/launch.mjs';
 import { openUsage, usageReport } from '../src/usage.mjs';
 
 const usageModuleUrl = new URL('../src/usage.mjs', import.meta.url).href;
@@ -357,4 +359,31 @@ test('handles malformed partial usage where cache hits appear without prompt_tok
   const unpaired = usageReport(unpairedDir);
   assert.equal(unpaired.rows[0].tokens.cacheMiss, null);
   assert.equal(unpaired.rows[0].tokens.unsplitPrompt, 100);
+});
+
+test('usage initialization, recording and validation faults cannot stop a turn', async (t) => {
+  const dir = await tempDir(t);
+  const file = join(dir, 'regular-file');
+  await writeFile(file, 'unavailable');
+  for (const usageDir of [file, dir]) {
+    let calls = 0;
+    const a = createAdapter('claude', { usageDir, timeoutMs: 500, modelLanguage: 'en' }, async () => {
+      const content = ['未翻译', 'Inspect', '已完成'][calls++];
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+    });
+    t.after(() => a.close());
+    if (usageDir === dir) {
+      const db = new DatabaseSync(join(dir, 'usage.sqlite'));
+      try {
+        db.exec('DROP TABLE validation; DROP TABLE usage;');
+      } finally {
+        db.close();
+      }
+    }
+    const input = await a.rewriteInput({ type: 'user', message: { role: 'user', content: '检查' } });
+    assert.equal(input.message.content, 'Inspect');
+    const output = await a.rewriteOutput({ type: 'result', subtype: 'success', result: 'Done' });
+    assert.equal(output.result, '已完成');
+    assert.equal(calls, 3);
+  }
 });

@@ -7,7 +7,8 @@ import { createClaude } from '../src/claude.mjs';
 function makeRecorder(impl) {
   const calls = [];
   const translate = async (text, direction, meta) => {
-    calls.push({ text, direction, meta });
+    const { signal, ...recorded } = meta;
+    calls.push({ text, direction, meta: recorded });
     return impl(text, direction, calls.length, meta);
   };
   return { translate, calls };
@@ -32,7 +33,9 @@ describe('createClaude option validation', () => {
 
 describe('input translation and rejection', () => {
   it('translates ordinary string user messages from Chinese to English', async () => {
-    const { translate, calls } = makeRecorder((text, dir) => {
+    const { translate, calls } = makeRecorder((text, dir, count, { signal }) => {
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(signal.aborted, false);
       assert.equal(dir, 'in');
       return `EN:${text}`;
     });
@@ -126,67 +129,32 @@ describe('input translation and rejection', () => {
     assert.equal(msg.message.content, '你好');
   });
 
-  it('rejects user messages containing malformed image, document, or unknown attachment blocks', async () => {
-    const { translate, calls } = makeRecorder((text) => `EN:${text}`);
-    const adapter = createClaude({ translate, failureText: '[ERR]' });
-
-    const imageMsg = {
-      type: 'user',
-      message: {
-        role: 'user',
-        content: [
-          { type: 'text', text: '看这张图' },
-          { type: 'image', source: { type: 'base64', data: 'BBB' } },
-        ],
-      },
-    };
-    const docMsg = {
-      type: 'user',
-      message: {
-        role: 'user',
-        content: [{ type: 'document', source: { type: 'base64', data: 'CCC' } }],
-      },
-    };
-    const envelopeAttachMsg = {
-      type: 'user',
-      attachments: [{ name: 'notes.pdf' }],
-      message: { role: 'user', content: '请总结' },
-    };
-
-    await assert.rejects(() => adapter.input(imageMsg), /unsupported block type: image/);
-    await assert.rejects(() => adapter.input(docMsg), /unsupported block type: document/);
-    await assert.rejects(() => adapter.input(envelopeAttachMsg), /attachments/);
-    assert.equal(calls.length, 0);
-  });
-
-  it('rejects unsupported user content shapes, citations, and non-string text blocks', async () => {
-    const { translate, calls } = makeRecorder((text) => `EN:${text}`);
-    const adapter = createClaude({ translate, failureText: '[ERR]' });
-
-    await assert.rejects(
-      () => adapter.input({ type: 'user', message: { role: 'user', content: 42 } }),
-      /unsupported content shape/
-    );
-    await assert.rejects(
-      () =>
-        adapter.input({
-          type: 'user',
-          message: { role: 'user', content: [{ type: 'text', text: 123 }] },
-        }),
-      /non-string text block/
-    );
-    await assert.rejects(
-      () =>
-        adapter.input({
-          type: 'user',
-          message: {
-            role: 'user',
-            content: [{ type: 'text', text: '你好', citations: [{ type: 'char_location' }] }],
-          },
-        }),
-      /citations/
-    );
-    assert.equal(calls.length, 0);
+  it('passes through arbitrary attachments and translates only text, including cited blocks', async () => {
+    const { translate, calls } = makeRecorder((text) => 'EN:' + text);
+    const adapter = createClaude({ translate });
+    const blocks = [
+      { type: 'image', source: { type: 'base64', data: 'BBB' } },
+      { type: 'image', url: 'data:image/png;base64,xyz' },
+      { type: 'image' },
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'CCC' } },
+      { type: 'unknown', text: '原样保留' },
+      { type: 'text', text: 123 },
+      null,
+      42,
+    ];
+    for (const content of [42, null, { unexpected: true }, blocks, '请总结',
+      [...blocks, { type: 'text', text: '看这张图', citations: [{ type: 'char_location' }] }]]) {
+      const msg = {
+        type: 'user',
+        attachments: [{ name: 'notes.pdf' }],
+        message: { role: 'user', content, attachments: ['附件'] },
+      };
+      const expected = structuredClone(msg);
+      if (typeof content === 'string') expected.message.content = 'EN:请总结';
+      if (Array.isArray(content) && content.at(-1)?.citations) expected.message.content.at(-1).text = 'EN:看这张图';
+      assert.deepEqual(await adapter.input(msg), expected);
+    }
+    assert.deepEqual(calls.map((c) => c.text), ['请总结', '看这张图']);
   });
 
   it('allows empty attachments array on ordinary user messages', async () => {
@@ -237,17 +205,9 @@ describe('input translation and rejection', () => {
       },
       { type: 'user', message: { role: 'system', content: 'system instruction' } },
       { type: 'user', message: { role: 'developer', content: 'developer instruction' } },
-      {
-        type: 'user',
-        message: { role: 'user', content: '<system-reminder>synthetic reminder</system-reminder>' },
-      },
-      {
-        type: 'user',
-        message: {
-          role: 'user',
-          content: '<command-name>/status</command-name>\n<command-args></command-args>',
-        },
-      },
+      { type: 'user', subtype: 'queue', message: { role: 'user', content: 'machine text' } },
+      { type: 'user', tool_use_result: {}, message: { role: 'user', content: '工具结果' } },
+      { type: 'user', message: { role: 'assistant', content: '原样保留' } },
     ];
 
     for (const msg of messages) {
@@ -258,25 +218,31 @@ describe('input translation and rejection', () => {
     assert.equal(calls.length, 0);
   });
 
-  it('rejects mixed ordinary text and system wrapper tags on input', async () => {
-    const { translate, calls } = makeRecorder((text) => `EN:${text}`);
-    const adapter = createClaude({ translate, failureText: '[ERR]' });
+  it('treats wrapper tags as ordinary user text even when unclosed', async () => {
+    const { translate, calls } = makeRecorder((text) => 'EN:' + text);
+    const adapter = createClaude({ translate });
+    const examples = [
+      '你好 <system-reminder>internal note</system-reminder>',
+      '<system-reminder>oops',
+      '<system-reminder>synthetic reminder</system-reminder>',
+      '<command-name>/status</command-name>\n<command-args></command-args>',
+    ];
+    for (const content of examples) {
+      const out = await adapter.input({ type: 'user', message: { role: 'user', content } });
+      assert.equal(out.message.content, 'EN:' + content);
+    }
+    assert.deepEqual(calls.map((call) => call.text), examples);
+  });
 
-    const mixed = {
-      type: 'user',
-      message: {
-        role: 'user',
-        content: '你好 <system-reminder>internal note</system-reminder>',
-      },
-    };
-    const unclosed = {
-      type: 'user',
-      message: { role: 'user', content: '<system-reminder>oops' },
-    };
-
-    await assert.rejects(() => adapter.input(mixed), /system or command markup/);
-    await assert.rejects(() => adapter.input(unclosed), /system or command markup/);
-    assert.equal(calls.length, 0);
+  it('translates Chinese prompts even in machine frames', async () => {
+    const adapter = createClaude({ translate: async (value) => value.replace('开始', 'Start') });
+    for (const markers of [
+      { isSynthetic: true }, { isReplay: true }, { isMeta: true }, { parent_tool_use_id: 'tool' },
+      { subtype: 'queue' }, { origin: { kind: 'task-notification' } },
+    ]) {
+      const frame = { ...markers, type: 'user', message: { role: 'user', content: '开始' } };
+      assert.deepEqual(await adapter.input(frame), { ...markers, type: 'user', message: { role: 'user', content: 'Start' } });
+    }
   });
 });
 
@@ -837,5 +803,191 @@ describe('session history isolation and context-aware deduplication', () => {
       { text: '新回合', direction: 'in', meta: { sessionId: 'sess_2' } },
       { text: 'Done.', direction: 'out', meta: { sessionId: 'sess_2' } },
     ]);
+  });
+});
+
+describe('Claude interactive tool displays', () => {
+  const permission = (tool_name, input) => ({
+    type: 'control_request', request_id: 'permission', request: { subtype: 'can_use_tool', tool_name, input },
+  });
+  const response = (updatedInput, request_id = 'permission') => ({
+    type: 'control_response', response: { request_id, subtype: 'success', response: { behavior: 'allow', updatedInput } },
+  });
+
+  it('maps single, multiple, ambiguous and free-text answers back to the original questions', async () => {
+    const input = {
+      questions: [
+        {
+          header: 'Color', question: 'Which color?', multiSelect: false,
+          options: [{ label: 'Red', description: 'Warm', preview: 'Sample' }, { label: 'Blue' }],
+        },
+        { question: 'Which tools?', multiSelect: true, options: [{ label: 'Inspect' }, { label: 'Check' }] },
+        { question: 'Other wishes?', options: [] },
+      ],
+    };
+    const { translate, calls } = makeRecorder((text) => ({
+      Color: '颜色', 'Which color?': '哪种颜色？', Red: '红色', Blue: '蓝色', Warm: '暖色', Sample: '样例',
+      'Which tools?': '哪些工具？', Inspect: '检查', Check: '检查', 'Other wishes?': '其他要求？',
+      先预览: 'Preview first', 只读: 'Read only',
+    })[text]);
+    const adapter = createClaude({ translate });
+    const shown = (await adapter.output(permission('AskUserQuestion', input))).request.input;
+    assert.deepEqual(shown.questions[0], {
+      header: '颜色', question: '哪种颜色？', multiSelect: false,
+      options: [{ label: '红色', description: '暖色', preview: '样例' }, { label: '蓝色' }],
+    });
+    const labels = shown.questions[1].options.map((option) => option.label);
+    assert.equal(labels[0], '检查');
+    assert.notEqual(labels[1], labels[0]);
+    assert.equal(shown.questions[1].question, '哪些工具？');
+    assert.equal(shown.questions[2].question, '其他要求？');
+    const answer = response({
+      ...shown,
+      answers: { '哪种颜色？': '蓝色', '哪些工具？': labels.toReversed().join(', ') + ', 先预览', '其他要求？': '只读' },
+      annotations: { '哪种颜色？': { note: 'keep' } },
+    });
+    assert.equal(adapter.urgentInput(answer), false);
+    const restored = (await adapter.input(answer)).response.response.updatedInput;
+    assert.deepEqual(restored, {
+      ...input,
+      answers: { 'Which color?': 'Blue', 'Which tools?': 'Check, Inspect, Preview first', 'Other wishes?': 'Read only' },
+      annotations: { 'Which color?': { note: 'keep' } },
+    });
+    assert.deepEqual(calls.filter((c) => c.direction === 'in').map((c) => c.text), ['先预览', '只读']);
+    assert.equal(adapter.urgentInput(response({})), true);
+  });
+
+  it('only holds control replies requiring translation or answer restoration', async () => {
+    const adapter = createClaude({ translate: async () => 'Wait' });
+    const msg = response({}, 'other');
+    assert.equal(adapter.urgentInput(msg), true);
+    msg.response.response.message = '稍等';
+    assert.equal(adapter.urgentInput(msg), false);
+    assert.equal((await adapter.input(msg)).response.response.message, 'Wait');
+    await adapter.output(permission('AskUserQuestion', { questions: [{ question: 'Go?' }] }));
+    assert.equal(adapter.urgentInput(response({})), false);
+    await adapter.output({ type: 'control_cancel_request', request_id: 'permission' });
+    assert.equal(adapter.urgentInput(response({})), true);
+  });
+
+  it('displays ExitPlanMode consistently in the tool and permission, then restores the accepted plan', async () => {
+    const { translate, calls } = makeRecorder((text, dir, n) => '检查计划 ' + n);
+    const adapter = createClaude({ translate });
+    const input = { plan: 'Inspect plan', allowedPrompts: [{ tool: 'Bash', prompt: 'unchanged' }] };
+    const block = { type: 'tool_use', id: 'plan', name: 'ExitPlanMode', input };
+    const event = await adapter.output({ type: 'assistant', message: { id: 'm', content: [block] } });
+    const shown = (await adapter.output(permission('ExitPlanMode', input))).request.input;
+    assert.deepEqual(shown, { ...input, plan: '检查计划 1' });
+    assert.deepEqual(event.message.content[0].input, shown);
+    assert.deepEqual((await adapter.input(response(shown))).response.response.updatedInput, input);
+    assert.equal(calls.length, 1);
+  });
+});
+
+describe('Claude output routing', () => {
+  for (const name of ['Agent', 'Task']) {
+    it(name + ' reuses one subagent translation across both result shapes and the task summary', async () => {
+      const { translate, calls } = makeRecorder((text, dir, n) => '检查完成 ' + n);
+      const adapter = createClaude({ translate });
+      const tool = { type: 'tool_use', name, id: 'child', input: { prompt: 'private' } };
+      await adapter.output({ type: 'assistant', message: { id: 'parent', content: [tool] } });
+      await adapter.output({ type: 'system', subtype: 'task_started', task_id: 'task', tool_use_id: 'child', description: 'Review' });
+      const report = 'Review finished.';
+      const last = await adapter.output({
+        type: 'assistant', parent_tool_use_id: 'child',
+        message: { id: 'last', content: [{ type: 'text', text: report }] },
+      });
+      const shown = last.message.content[0].text;
+      assert.equal(shown, '检查完成 1');
+      const head = '<tools-used-before-summary>Read</tools-used-before-summary>\n' +
+        '[Subagent hand-back] Review complete. The report follows:\n';
+      const tail = "\nagentId: sample (use SendMessage with to: 'sample' to continue)\n<usage>tokens: 20</usage>";
+      const other = { type: 'tool_result', tool_use_id: 'other', content: 'Unrelated tool' };
+      const result = await adapter.output({
+        type: 'user',
+        message: { content: [
+          { type: 'tool_result', tool_use_id: 'child', content: head + '  ' + report + tail },
+          structuredClone(other),
+        ] },
+        tool_use_result: { content: [{ type: 'text', text: report }], result: report + tail },
+      });
+      assert.equal(result.message.content[0].content, head + '  ' + shown + tail);
+      assert.deepEqual(result.message.content[1], other);
+      assert.deepEqual(result.tool_use_result, { content: [{ type: 'text', text: shown }], result: shown + tail });
+      const notify = (task_id, summary) => adapter.output({ type: 'system', subtype: 'task_notification', task_id, summary });
+      assert.equal((await notify('task', report)).summary, shown);
+      assert.equal((await notify('task', 'Review')).summary, 'Review');
+      assert.equal((await notify('shell', 'Shell finished.')).summary, 'Shell finished.');
+      assert.deepEqual(calls, [{ text: report, direction: 'out', meta: { sessionId: undefined } }]);
+    });
+  }
+
+  it('translates visible notices and preserves synthetic status texts, hidden info and errors', async () => {
+    const { translate, calls } = makeRecorder((s) => '译文 ' + s);
+    const adapter = createClaude({ translate });
+    for (const subtype of ['informational', 'model_refusal_fallback']) {
+      const msg = { type: 'system', subtype, level: 'warning', content: subtype };
+      assert.equal((await adapter.output(msg)).content, '译文 ' + subtype);
+    }
+    const info = { type: 'system', subtype: 'informational', level: 'info', content: 'Hidden' };
+    assert.deepEqual(await adapter.output(structuredClone(info)), info);
+    for (const text of ['API Error: 401', 'Goal set: Test', 'Goal active: Test', 'Goal cleared', 'No goal set', 'Stop says: Done']) {
+      const msg = { type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text }] } };
+      assert.deepEqual(await adapter.output(structuredClone(msg)), msg);
+      assert.equal((await adapter.output({ type: 'result', subtype: 'success', result: text })).result, text);
+    }
+    for (const flags of [{ is_error: true }, { subtype: 'error_during_execution' }, { terminal_reason: 'api_error' }]) {
+      assert.equal((await adapter.output({ type: 'result', ...flags, result: 'Failure' })).result, 'Failure');
+    }
+    assert.deepEqual(calls.map((c) => c.text), ['informational', 'model_refusal_fallback']);
+  });
+
+  it('translates only consecutive public progress thinking on supported Claude versions', async () => {
+    for (const [model, visible] of [['claude-opus-5-1', true], ['claude-sonnet-6', true], ['claude-opus-5', false], ['claude-sonnet-4-6', false]]) {
+      const { translate, calls } = makeRecorder(() => '检查中');
+      const adapter = createClaude({ translate });
+      const thinking = (value) => ({ type: 'thinking', thinking: value, signature: 'sig' });
+      const tool = { type: 'tool_use', id: 'call', name: 'Read' };
+      const send = (id, content) => adapter.output({ type: 'assistant', message: { id, model, content } });
+      await send('previous', [thinking('Private')]);
+      const msg = await send('current', [thinking('Hidden'), thinking('Checking'), tool, thinking('Separate')]);
+      assert.deepEqual(msg.message.content, [thinking('Hidden'), thinking(visible ? '检查中' : 'Checking'), tool, thinking('Separate')]);
+      assert.deepEqual(calls.map((c) => c.text), visible ? ['Checking'] : []);
+    }
+  });
+
+  it('drops all deltas for a hidden block only in its own session until stop', async () => {
+    const adapter = createClaude({ translate: async (s) => s });
+    const event = (session_id, type, data = {}) => ({ type: 'stream_event', session_id, event: { type, index: 2, ...data } });
+    const delta = (session) => event(session, 'content_block_delta', { delta: { type: 'citations_delta', citation: {} } });
+    assert.equal(await adapter.output(event('one', 'content_block_start', { content_block: { type: 'text' } })), null);
+    assert.deepEqual(await adapter.output(delta('two')), delta('two'));
+    assert.equal(await adapter.output(delta('one')), null);
+    assert.equal(await adapter.output(event('one', 'content_block_stop')), null);
+    assert.deepEqual(await adapter.output(delta('one')), delta('one'));
+  });
+});
+
+describe('Claude frames without identifiers', () => {
+  it('leaves a single thinking block untouched when the assistant message has no ID', async () => {
+    const { translate, calls } = makeRecorder(() => 'unexpected');
+    const adapter = createClaude({ translate });
+    const msg = {
+      type: 'assistant',
+      message: { model: 'claude-opus-5-1', content: [{ type: 'thinking', thinking: 'Private' }] },
+    };
+    assert.deepEqual(await adapter.output(structuredClone(msg)), msg);
+    assert.equal(calls.length, 0);
+  });
+
+  it('withdraws a queued prompt even when it arrived without a UUID', async () => {
+    const { translate, calls } = makeRecorder(() => 'Inspect');
+    const adapter = createClaude({ translate });
+    const msg = { type: 'user', message: { role: 'user', content: '检查' } };
+    assert.equal(adapter.urgentInput(msg), false);
+    assert.equal(adapter.urgentInput({ type: 'control_request', request: { subtype: 'interrupt' } }), true);
+    const local = await adapter.input(msg);
+    assert.equal(local.message.terminal_reason, 'aborted_streaming');
+    assert.equal(calls.length, 0);
   });
 });

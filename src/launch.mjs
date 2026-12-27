@@ -16,15 +16,16 @@ const bins = ['t3-codex-translate.mjs', 't3-claude-translate.mjs', 'agy', 'docto
   fileURLToPath(new URL('../bin/' + file, import.meta.url))
 );
 const unavailable = '翻译服务暂不可用，这条输入未发送给模型。原消息保留在 T3，请稍后重试。';
-const blocked = '未发送：没有取得可用译文。原消息保留在 T3，请检查附件或格式后重试。';
+// Retrying does not remove these faults.
+const accountFaults = {
+  balance: '未发送：翻译服务的账户余额不足。原消息保留在 T3，请充值后重试。',
+  access: '未发送：翻译服务拒绝访问，密钥无效或没有权限。原消息保留在 T3，请检查插件配置后重试。',
+};
+const blocked = '未发送：翻译服务没有给出完整译文。原消息保留在 T3，请重试。';
 // Name the cause without quoting any part of the message.
 const reasons = {
-  'lost placeholder': '未发送：译文缺少代码、路径或数字，请重试。',
-  'placeholder mismatch': '未发送：译文中的代码、路径或数字没有对应上，请重试。',
-  'untranslated input': '未发送：翻译服务没有返回目标语言的译文，请稍后重试。',
-  'incomplete fence': '未发送：代码块没有正确结束。请补全 ``` 后重试。',
-  'embedded media unsupported': '未发送：消息正文里包含内嵌媒体数据。请改用附件发送。',
-  'text too long': '未发送：单条消息超过 32000 个字符。请分段发送，或存到文件后发送路径。',
+  'refused by service': '未发送：翻译服务拒绝翻译其中一段内容。原消息保留在 T3，请换个说法后重试。',
+  'text too long': '未发送：单条消息超过 40 万个字符。请分段发送，或存到文件后发送路径。',
 };
 
 export function invocation(provider, args) {
@@ -69,6 +70,10 @@ export function createAdapter(provider, settings, fetchImpl) {
   // ACP responds at the end of the turn. Flush its streamed output before settling.
   const pending = new Map();
   return {
+    ...(raw.urgentInput ? { urgentInput: raw.urgentInput } : {}),
+    // Claude finishes accepted work by itself after the end of its input.
+    ...(provider === 'claude' ? { drainMs: 30000 } : {}),
+    abort: translate.abort,
     close() {
       raw.close?.();
       pending.clear();
@@ -90,7 +95,7 @@ export function createAdapter(provider, settings, fetchImpl) {
       } catch (error) {
         const reason =
           error instanceof TranslationUnavailable
-            ? unavailable
+            ? (accountFaults[error.reason] ?? unavailable)
             : Object.hasOwn(reasons, error?.message)
               ? reasons[error.message]
               : blocked;
@@ -133,6 +138,16 @@ export function createAdapter(provider, settings, fetchImpl) {
   };
 }
 
+// A fork gets a new session ID, so the resumed one says nothing about it.
+export function claudeSession(args) {
+  const value = (flag) => {
+    const i = args.findIndex((arg) => arg === flag || arg.startsWith(flag + '='));
+    const id = i < 0 ? '' : args[i] === flag ? args[i + 1] : args[i].slice(flag.length + 1);
+    return /^[0-9a-f-]{36}$/i.test(id) ? id : undefined;
+  };
+  return value('--session-id') ?? (args.includes('--fork-session') ? undefined : value('--resume'));
+}
+
 // The official CLI offers this switch specifically for optional draft generation.
 // Respect a disabled switch and never alter unrelated launch flags.
 export function claudeSuggestionArgs(args) {
@@ -165,10 +180,7 @@ export async function launch(provider) {
       mode === 'chat'
         ? async () => {
             const settings = await translationConfig(config.translator);
-            if (provider === 'claude') {
-              const i = args.findIndex((arg) => arg === '--session-id' || arg === '--resume');
-              if (i >= 0 && /^[0-9a-f-]{36}$/i.test(args[i + 1])) settings.sessionHint = args[i + 1];
-            }
+            if (provider === 'claude') settings.sessionHint = claudeSession(args);
             const translated =
               provider === 'claude' && settings.suggestions === 'direct' && settings.context
                 ? claudeSuggestionArgs(args)
@@ -186,8 +198,8 @@ export async function launch(provider) {
       prepare,
       env,
       wrapperPaths: bins,
-      report() {
-        process.stderr.write('t3-agent-translate: protocol error or blocked input. No fallback.\n');
+      report(code) {
+        process.stderr.write('t3-agent-translate: ' + String(code).replaceAll('_', ' ') + '.\n');
       },
     });
   } catch {

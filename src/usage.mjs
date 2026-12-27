@@ -12,6 +12,10 @@ const validationReasons = new Map([
   ['untranslated reply', 'untranslated'],
   ['untranslated input', 'untranslated'],
   ['unsafe output', 'unsafe_output'],
+  ['unsafe translation', 'unsafe_output'],
+  ['incomplete translation', 'incomplete'],
+  ['number mismatch', 'number_mismatch'],
+  ['layout mismatch', 'layout_mismatch'],
 ]);
 const safeCurrency = /^[a-z]{3,8}$/i;
 const numericFields = [
@@ -288,7 +292,8 @@ export function openUsage(dir) {
   verify(path);
   const DatabaseSync = loadSqlite();
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;');
+  // Metering runs on the chat path. Never let a lock hold up a message.
+  db.exec('PRAGMA busy_timeout=250; PRAGMA secure_delete=ON;');
   db.exec(schema);
   const upsert = db.prepare(upsertSql);
   const rejection = db.prepare(`INSERT INTO validation (day,provider,kind,reason,action,count)

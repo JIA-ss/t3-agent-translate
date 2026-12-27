@@ -20,7 +20,7 @@ for (const automatic of [false, true]) {
         return completion(res, summary);
       }
       calls.push(body.messages);
-      return completion(res, last.startsWith('Translate into English') ? 'Inspect invoices.' : '检查完成。');
+      return completion(res, last.includes('Translate into English') ? 'Inspect invoices.' : '检查完成。');
     }
     if (path !== '/v1/responses') {
       res.writeHead(404);

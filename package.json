@@ -1,6 +1,6 @@
 {
   "name": "t3-agent-translate",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Local bilingual stdio adapters for coding agents in T3 Code",
   "license": "MIT",
   "type": "module",
@@ -25,6 +25,7 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "smoke:claude": "node test/smoke-claude.mjs",
+    "smoke:claude-tools": "node test/smoke-claude-tools.mjs",
     "smoke:codex": "node test/smoke-codex.mjs",
     "compat": "node bin/doctor.mjs compat",
     "usage": "node bin/doctor.mjs usage",

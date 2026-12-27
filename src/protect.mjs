@@ -8,120 +8,122 @@ import { randomBytes } from 'node:crypto';
 const credentials =
   /-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)|\bBearer[ \t]+[^\s"',，。；;\x60]+|\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|\b(?:api[_-]?key|access[_-]?token|password|secret)\b[ \t]*[:=][ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,，。；;\x60]+)/giu;
 
+const cjk = '，。！？；：、（）【】「」《》“”';
+// A bare path or URL ends at Chinese punctuation and at sentence punctuation.
+const tail = '(?<![.,;:!?)*])';
+const span = (extra) => `(?:[^\\s"'\`<>,${extra}${cjk}]|,(?![\\u3400-\\u9fff]))+${tail}`;
 // One scan: never wrap earlier tokens in new tokens. Protect literal values,
 // not every string that might be code. This is not a general DLP filter.
-// A bare path or URL ends at Chinese punctuation, so adjacent prose is translated.
-const literals =
-  /\ufffc+|(?:`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\r?\n|$)|`[^`\n]+`|[$@][a-zA-Z][\w./-]*|(?<=\]\()(?:https?:\/\/|[a-zA-Z]:\\|\.{0,2}\/|~\/)(?:[^\s()<>\x60]|\([^()\s]*\))+(?=\))|https?:\/\/(?:[^\s<>"'`\],，。！？；：、（）【】「」《》“”]|,(?![\u3400-\u9fff]))+|(?:[a-zA-Z]:\\|(?:^|(?<=[\s(]))(?:\.{1,2}\/|~\/|\/))(?:[^\s"'`<>,，。！？；：、（）【】「」《》“”]|,(?![\u3400-\u9fff]))+|<\/?[A-Za-z][^<>]*?>|[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|(?<![\w])(?:--[a-zA-Z][\w-]*|[a-zA-Z0-9]+(?:[_.:/-][\w.-]+)+)(?![\w])|[0-9]+(?:[.,][0-9]+)*/gm;
-const marker = /⟦[^⟦⟧\n]*⟧/g;
-// Allow Chinese word order within one run of display prose. A list,
-// direction, file path, table cell or sentence boundary ends the run.
-const inlineName = /^(?:`[^`\r\n]+`|[a-zA-Z][\w.-]*)$/;
-const quantity = /^\d[\d.,–—-]*(?:[xX×]|-[A-Za-z]+)?$/;
-const structural = /[\r\n\[\]|。！？!?;；]|\.(?:\s|$)/;
-const ordered = /^(?:and|or|to|through|then|vs\.?|versus|before|after|[-–—→<>/=]+)$/i;
-function separatesValues(gap, previous, numeric) {
-  if (!previous || !(numeric || previous.numeric)) return false;
-  // A space can bind a modifier to a name ("10-core M4"). Moving that
-  // phrase before a percentage is different from reversing a list.
-  if (!gap.trim()) return numeric && previous.numeric;
-  const connector = gap.replace(/[\s,，:：*_%]/g, '');
-  return !connector || ordered.test(connector);
-}
-// A multiplier and its named version form one relationship. Mask the
-// version together with its name, so "0.5x for Ruby 2.4" can become
-// "Ruby 2.4 为 0.5x" without making arbitrary numbers interchangeable.
-const ratePair =
-  /(?<![\w.])(\d+(?:\.\d+)?[xX×%])([ \t]+for[ \t]+)([A-Z][\w-]{0,39}(?:[ \t]+[A-Z][\w-]{0,39}){0,2}[ \t]+v?\d+(?:\.\d+)+)(?![\w-]|\.[\w])/;
-// Keep both ends of a range together and avoid detaching the digit from
-// an alphanumeric name when the whole phrase moves (for example, M4).
-const atomic = /(?<![\w.])(?:\d+(?:\.\d+)?[–—]\d+(?:\.\d+)?|[A-Z]{1,4}\d+)(?![\w/@-]|[.:][\w])/;
-// Keep an already-English multiplier/version phrase together on input.
-const inputLiterals = new RegExp(ratePair.source + '|' + literals.source, literals.flags);
-const displayLiterals = new RegExp(
-  [ratePair, atomic, literals].map((r) => r.source).join('|'),
-  literals.flags
+const literals = new RegExp(
+  [
+    '\\ufffc+',
+    // A line-start fence. As in Markdown, an unclosed one runs to the end.
+    '^[ \\t>]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)?(?<fence>`{3,}(?=[^`\\n]*$)|~{3,})[^\\n]*(?:\\n[\\s\\S]*?)??(?:\\n[ \\t>]*\\k<fence>[`~]*[ \\t]*(?=\\r?\\n|(?![\\s\\S]))|(?![\\s\\S]))',
+    '```[^\\n]*\\n[\\s\\S]*?\\n[ \\t]*```(?=[ \\t]*(?:\\r?\\n|(?![\\s\\S])))',
+    // Text that already contains this wrapper's own brackets.
+    '⟦[^⟦⟧\\n]*⟧|[⟦⟧]',
+    'data:[\\w.+-]+\\/[\\w.+-]+(?:;[\\w=.+-]+)*,[^\\s"\'`<>()]*',
+    '(?<tick>`+)(?!`)(?:[^`\\n]|(?!\\k<tick>(?!`))`+)+\\k<tick>(?!`)',
+    '<!--[\\s\\S]*?-->',
+    // Markdown and T3 markers whose exact English spelling has a meaning.
+    '\\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\]|\\[assistant-quote-\\d+\\]|^ {0,3}`?★ Insight[ \\t]+─{3,}`?[ \\t]*$',
+    '\\$\\$[^$]+\\$\\$|\\$(?=[^$\\n]*[\\\\^_{])[^\\s$][^$\\n]*\\$(?!\\d)|\\\\\\([^\\n]+?\\\\\\)|\\\\\\[[\\s\\S]+?\\\\\\]',
+    '[$@][a-zA-Z](?:[\\w./-]*[\\w/])?',
+    // Any Markdown link destination, including custom schemes and spaces.
+    '(?<=\\]\\()(?:<[^<>\\n]+>|(?:[^()\\n]|\\([^()\\n]*\\))+)(?=\\))',
+    '\\b[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/' + span('\\]'),
+    '(?:[a-zA-Z]:\\\\|(?:^|(?<=[\\s(:*' + cjk + ']))(?:\\.{1,2}\\/|~\\/|\\/)|(?<=[\\u3400-\\u9fff])\\/(?=\\w[\\w.-]*\\/))' + span(''),
+    '<\\/?[A-Za-z][\\w:.-]*(?:[ \\t]+[\\w:@.-]+(?:=(?:"[^"<>\\n]*"|\'[^\'<>\\n]*\'|[^\\s"\'<>]+))?)*[ \\t]*\\/?>',
+    '[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)*\\.[a-zA-Z]{2,}',
+    '(?<!\\w)--[a-zA-Z][\\w-]*',
+    // Commit hashes. Digits and letters are both required.
+    '(?<![\\w-])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,64}(?![\\w-])',
+    '(?<!\\w)[a-zA-Z0-9]\\w*(?:[.:/-]+\\w+)+(?!\\w)|(?<!\\w)[a-zA-Z0-9]*_\\w+(?!\\w)',
+  ].join('|'),
+  'gm'
 );
+const marker = /⟦[^⟦⟧\n]*⟧/g;
+export const keysOf = (value) => value.match(marker) ?? [];
+export const withoutKeys = (value) => value.replace(marker, ' ');
 
-export function protect(text, { display = false } = {}) {
-  if (/[⟦⟧]/.test(text)) throw new Error('reserved characters');
+// The translator must read ordinary quantities, dates and compound words, or
+// it has to guess what a hidden value means ("27 December" became a year).
+// Digits are compared after translation instead.
+const readable =
+  /^(?:\d[\d,]*(?:\.\d+)?(?:[:/–-]\d[\d,]*(?:\.\d+)?)*(?:-?[a-zA-Z]{1,12})?|[A-Z]?[a-z]+(?:-[a-z]+){1,2}|and\/or|read\/write|input\/output|yes\/no|true\/false|e\.g|i\.e|a\.m|p\.m|U\.S)$/;
+
+export function protect(text) {
   const tag = randomBytes(5).toString('hex');
   const originals = [];
-  let group = 0;
-  let previousEnd = 0;
-  function add(literal, paired = false) {
-    const key = '⟦' + tag + '_' + originals.length + '⟧';
-    originals.push({ key, literal, group, paired, numeric: quantity.test(literal) });
-    return key;
-  }
-  const covered = text.replace(credentials, (value) => '\ufffc'.repeat(value.length));
-  const masked = covered.replace(display ? displayLiterals : inputLiterals, (match, ...args) => {
-    const offset = args.at(-2);
+  const covered = text.replace(credentials, (value) => '￼'.repeat(value.length));
+  const masked = covered.replace(literals, (match, ...args) => {
+    const offset = args.at(-3);
     const literal = text.slice(offset, offset + match.length);
-    const gap = text.slice(previousEnd, offset);
-    previousEnd = offset + literal.length;
-    if (display && args[0] !== undefined) {
-      const [rate, connector, version] = args;
-      group++;
-      const value = add(rate, true) + connector + add(version, true);
-      group++;
-      return value;
-    }
-    const numeric = quantity.test(literal);
-    const movable = inlineName.test(literal) || numeric;
-    const previous = originals.at(-1);
-    if (!movable || structural.test(gap) || separatesValues(gap, previous, numeric)) group++;
-    const key = add(literal);
-    if (!movable) group++;
+    if (readable.test(match)) return match;
+    const key = '⟦' + tag + '_' + originals.length + '⟧';
+    originals.push({
+      key,
+      literal,
+      block: /[\r\n]/.test(literal),
+      link: covered.slice(offset - 2, offset) === '](',
+    });
     return key;
   });
-  if (/```|~~~/u.test(masked)) throw new Error('incomplete fence');
-  const prose = masked.replace(marker, '');
-  function restore(value, { display = false, byKey = false, reference = masked } = {}, entries = originals) {
-    // On replay the current call has fresh random keys. Bind by the saved
-    // source order, never by the order in which the translation uses them.
-    const keys = reference.match(marker) ?? [];
-    if (keys.length !== entries.length) throw new Error('placeholder mismatch');
-    const remaining = new Map(keys.map((key, i) => [key, entries[i]]));
-    let i = 0;
-    let prior, end;
-    const out = value.replace(marker, (token, offset) => {
-      const entry = remaining.get(token);
-      const expected = entries[i++];
-      if (!entry || (!byKey && entry !== expected && (!display || entry.group !== expected.group)))
-        throw new Error('placeholder mismatch');
-      if (!byKey && prior?.group === entry.group && (entry.paired || (entry.numeric && prior.numeric))) {
-        const between = value.slice(end, offset);
-        if (!between || (entry.paired && !between.trim()) || /[\r\n\[\]|]/.test(between))
-          throw new Error('placeholder mismatch');
-      }
-      prior = entry;
-      end = offset + token.length;
-      remaining.delete(token);
-      return entry.literal;
-    });
-    if (i !== entries.length || /[⟦⟧]/.test(out)) throw new Error('lost placeholder');
-    return out;
+  const entries = new Map(originals.map((entry) => [entry.key, entry]));
+
+  // On replay the current call has fresh random keys. Bind by the saved source
+  // order, never by the order in which the translation uses them.
+  function restore(value, { reference = masked } = {}) {
+    const keys = keysOf(reference);
+    if (keys.length !== originals.length) throw new Error('placeholder mismatch');
+    const bound = new Map(keys.map((key, i) => [key, originals[i].literal]));
+    checkKeys(reference, value);
+    return value.replace(marker, (key) => bound.get(key));
   }
-  // Use this call's keys only, and only in the paragraph that owns them.
-  function paragraphs() {
-    const parts = masked.trim().split(/\r?\n[ \t]*\r?\n/);
-    let start = 0;
-    return parts.map((reference) => {
-      const length = reference.match(marker)?.length ?? 0;
-      const entries = originals.slice(start, start + length);
-      start += length;
-      return (value) => restore(value, { display: true, reference }, entries);
-    });
+
+  // Each literal must appear exactly once in the unit that owns it. Its key
+  // carries its identity, so natural word order is never an error.
+  function checkKeys(source, value) {
+    const expected = new Set(keysOf(source));
+    if (/[⟦⟧]/.test(value.replace(marker, ''))) throw new Error('lost placeholder');
+    for (const key of keysOf(value)) if (!expected.delete(key)) throw new Error('placeholder mismatch');
+    if (expected.size) throw new Error('lost placeholder');
   }
-  return { masked, prose, restore, originals, paragraphs };
+
+  // Repair syntax that natural Chinese typography breaks. Never edit words.
+  function tidy(source, value) {
+    const text = value
+      .trim()
+      .replace(/\][ \t]*[(（][ \t]*(⟦[^⟦⟧\n]*⟧)[ \t]*[)）]/g, (whole, key) =>
+        entries.get(key)?.link ? '](' + key + ')' : whole
+      );
+    // Blank lines separate units, so a unit cannot gain one of its own.
+    return /\n[ \t]*\r?\n/.test(source) ? text : text.replace(/\n[ \t]*(?:\r?\n[ \t]*)+/g, '\n');
+  }
+
+  // A link destination or code block in the wrong place would break rendering.
+  function checkPlacement(source, value) {
+    const inline = (text, key) => {
+      const at = text.indexOf(key);
+      const line = text.slice(text.lastIndexOf('\n', at - 1) + 1, at) + text.slice(at + key.length).split('\n', 1)[0];
+      return line.trim() !== '';
+    };
+    for (const key of keysOf(value)) {
+      const entry = entries.get(key);
+      if (entry?.link && !value.includes('](' + key + ')')) throw new Error('placeholder mismatch');
+      if (entry?.block && inline(value, key) && !inline(source, key)) throw new Error('placeholder mismatch');
+    }
+  }
+
+  return { masked, prose: withoutKeys(masked), restore, originals, checkKeys, checkPlacement, tidy };
 }
 
 // Only the UI adapter may display a partial result. This is never a
 // successful translation for purposes of persistence, caching or delivery.
 export class PartialDisplayError extends Error {
-  constructor(display) {
+  constructor(display, reason) {
     super('incomplete display');
     this.display = display;
+    this.reason = reason;
   }
 }

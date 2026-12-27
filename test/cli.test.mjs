@@ -38,7 +38,7 @@ async function peer(t, provider, args, options = {}) {
         text === '模拟故障' ||
         (options.outputOff && text === 'Tests passed.')
       ) {
-        res.writeHead(429);
+        res.writeHead(401);
         res.end('failure details must not be logged');
       } else completion(res, text === q ? 'Only inspect the tests.' : answer);
     },
@@ -104,12 +104,14 @@ for (const [provider, args] of cases) {
       api.send(input(provider, q));
       assert.equal(await reply(api, provider), answer);
     }
+    assert.deepEqual(api.calls, ['模拟故障', q, 'Tests passed.']);
     assert.doesNotMatch(api.stderr(), /failure details|模拟故障|synthetic-key/);
   });
   test(provider + ' keeps original model replies on translator outages', async (t) => {
     const api = await peer(t, provider, args, { outputOff: true });
     api.send(input(provider, q));
     assert.equal(await reply(api, provider), 'Tests passed.');
+    assert.deepEqual(api.calls, [q, 'Tests passed.']);
     assert.doesNotMatch(JSON.stringify(api.events), /译文暂不可用|failure details/);
   });
 }

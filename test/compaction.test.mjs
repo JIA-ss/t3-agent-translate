@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -299,14 +300,36 @@ test('two processes sharing the same session never issue competing summary reque
     },
   });
   const b = fixture({ context: { stateDir } });
-  await a.t('历史', 'in', left);
+  const db = new DatabaseSync(join(stateDir, 'translation-history.sqlite'));
+  test.after(() => db.close());
+  const read = () => JSON.parse(db.prepare('SELECT payload FROM history').get().payload);
+  await a.t('历史' + '测'.repeat(2100), 'in', left);
   await a.t.compact('left', { eventId: 'claim' });
   const request = a.t('问题', 'in', left);
   await started;
-  await assert.rejects(b.t('同时', 'in', left));
-  release();
+  const claimed = read();
+  assert.ok(claimed.claimUntil > Date.now());
+  try {
+    await b.t.compact('left', { eventId: 'peer', summary: 'Ignored while claimed.' });
+    assert.equal(await b.t('同时', 'in', left), 'Check');
+    assert.equal(b.summaries().length, 0);
+    assert.equal(b.calls[0].messages.length, 2);
+    const during = read();
+    assert.equal(during.claimUntil, claimed.claimUntil);
+    assert.deepEqual(during.pairs.slice(0, -1), claimed.pairs);
+    assert.equal(during.pairs.at(-1).source, '同时');
+    assert.deepEqual(during.archive, []);
+  } finally {
+    release();
+  }
   await request;
   await b.t('继续', 'in', left);
+  assert.deepEqual(b.calls.at(-1).messages.slice(2, -1).map((p) => p.content), ['同时', '问题']);
+  const final = read();
+  assert.equal(final.claimUntil, undefined);
+  assert.equal(final.pending, undefined);
+  assert.deepEqual(final.archive, claimed.pairs);
+  assert.equal(final.summary, 'Correct summary.');
   assert.match(JSON.stringify(b.calls), /Correct summary/);
   assert.equal(a.summaries().length + b.summaries().length, 1);
   a.t.close();
@@ -364,4 +387,57 @@ test('a prompt rejected halfway through cannot roll back an already-paid compact
   assert.equal(a.summaries().length, 1);
   assert.match(JSON.stringify(a.calls.at(-1)), /ledger is a database/);
   assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /半条消息|失败/);
+});
+
+test('an expired claim recovers locally without another paid request', async (test) => {
+  const stateDir = await directory(test);
+  const a = fixture({ context: { stateDir } });
+  test.after(() => a.t.close());
+  await a.t('已过期', 'in', left);
+  await a.t.compact('left', { eventId: 'expired' });
+  const db = new DatabaseSync(join(stateDir, 'translation-history.sqlite'));
+  test.after(() => db.close());
+  db.exec("UPDATE history SET payload=json_set(payload,'$.claimUntil',1)");
+  assert.equal(await a.t('继续', 'in', left), 'Check');
+  const state = JSON.parse(db.prepare('SELECT payload FROM history').get().payload);
+  assert.equal(state.claimUntil, undefined);
+  assert.equal(state.pending, undefined);
+  assert.equal(a.summaries().length, 0);
+});
+
+test('locked notices and failed claim writes never block translation or start a paid summary', async (test) => {
+  const stateDir = await directory(test);
+  const a = fixture({ context: { stateDir } });
+  test.after(() => a.t.close());
+  const db = new DatabaseSync(join(stateDir, 'translation-history.sqlite'));
+  test.after(() => db.close());
+  await a.t('历史', 'in', left);
+  db.exec('BEGIN IMMEDIATE');
+  await a.t.compact('left', { eventId: 'locked' });
+  assert.equal(await a.t('仍可翻译', 'in', left), 'Check');
+  assert.equal(a.summaries().length, 0);
+  db.exec('ROLLBACK');
+  await a.t('解锁', 'in', left);
+  assert.equal(a.summaries().length, 1);
+  assert.match(JSON.stringify(a.summaries()), /仍可翻译/);
+});
+
+test('two wrappers reading the same pending snapshot must win the claim before paying', async (test) => {
+  const stateDir = await directory(test);
+  const a = fixture({ context: { stateDir } });
+  const b = fixture({ context: { stateDir } });
+  test.after(() => a.t.close());
+  test.after(() => b.t.close());
+  await a.t('过去', 'in', left);
+  await a.t.compact('left', { eventId: 'race' });
+  await b.t.atomic('left', async () => {
+    await a.t('先完成', 'in', left);
+    assert.equal(await b.t('稍后', 'in', left), 'Check');
+  });
+  await b.t('继续', 'in', left);
+  assert.equal(a.summaries().length, 1);
+  assert.equal(b.summaries().length, 0);
+  const prefix = b.calls.at(-1).messages.slice(1, -1);
+  assert.match(prefix[0].content, /ledger is a database/);
+  assert.deepEqual(prefix.slice(1).map((p) => p.content), ['先完成', '稍后']);
 });

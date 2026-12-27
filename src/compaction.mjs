@@ -59,14 +59,14 @@ export function createCompaction({ history, settings, request, secrets }) {
     });
   }
 
-  async function before(tx) {
+  async function summarize(tx) {
     const s = tx.state;
     if (tx.checkpoint === undefined) return;
+    if (s.claimUntil > Date.now()) return;
     if (!s.pending && contextLength(s) < limit) return;
     if (tx.dirty) {
       // Never commit part of a multi-block input. The next independent call
       // can summarize a committed transcript. Keep this call bounded.
-      compact(s, limit);
       return;
     }
     if (!s.pairs.length) return;
@@ -74,15 +74,17 @@ export function createCompaction({ history, settings, request, secrets }) {
     // Make the claim durable *before* the paid call. A competing process
     // cannot charge the same snapshot. A lost response uses local recovery.
     if (s.claimUntil) {
-      if (s.claimUntil > Date.now()) throw Error('Another process is summarizing this conversation');
       compact(s, limit, true);
       delete s.claimUntil;
       delete s.pending;
-      tx.checkpoint();
+      tx.checkpoint('finish');
       return;
     }
     s.claimUntil = Date.now() + settings.timeoutMs + 2000;
-    tx.checkpoint();
+    if (!tx.checkpoint('claim')) {
+      delete s.claimUntil;
+      return;
+    }
     let result;
     try {
       const records = s.pairs.map(({ role, source }) => [role, source.replace(/⟦[^⟧]*⟧/gu, '[literal]')]);
@@ -106,7 +108,20 @@ export function createCompaction({ history, settings, request, secrets }) {
     else compact(s, limit, true);
     delete s.pending;
     delete s.claimUntil;
-    tx.checkpoint();
+    tx.checkpoint('finish');
+  }
+
+  async function before(tx) {
+    try {
+      await summarize(tx);
+      // A peer may still own the full prefix, or may have appended more
+      // turns during inference. Bound the local view in either case.
+      const s = tx.state;
+      if (s.summary?.length > budget) delete s.summary;
+      compact(s, limit);
+    } catch {
+      // History is optional, including when a checkpoint is unavailable.
+    }
   }
   return { notice, before };
 }

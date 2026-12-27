@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createAdapter } from '../src/launch.mjs';
+import { Batch, LocalReply } from '../src/framing.mjs';
+import { claudeSession, createAdapter } from '../src/launch.mjs';
 import { translatorSettings } from '../src/config.mjs';
 import { usageReport } from '../src/usage.mjs';
 
@@ -18,14 +19,17 @@ function fixture(provider, options = {}) {
     },
     ''
   );
+  settings.sessionHint = options.sessionHint;
   const a = createAdapter(provider, settings, async (_, opts) => {
     const body = JSON.parse(opts.body);
     calls.push(body);
     const last = body.messages.at(-1).content;
     const q = last.slice(last.indexOf('\n') + 1);
-    if (options.offline) throw new TypeError('fetch failed');
+    await options.beforeReply?.(q);
+    if (options.offline) return new Response('fetch failed', { status: 404 });
+    if (options.status) return new Response(null, { status: options.status });
     const content =
-      { 开始: 'Start', 结束: 'Finish', 'Done.': '完成。', 'Next?': '继续吗？' }[q] ??
+      { 开始: 'Start', 结束: 'Finish', Start: '启动', 'Done.': '完成。', 'Next?': '继续吗？' }[q] ??
       options.candidate ??
       'Do not deploy.';
     return Response.json({
@@ -176,7 +180,7 @@ test('Codex failed steer cannot leak through an echo or contaminate an accepted 
     params: { threadId: 's', item: { type: 'userMessage', content: [{ type: 'text', text: 'Start' }] } },
   });
   assert.equal(a.calls.length, before + 1);
-  assert.notEqual(replay.params.item.content[0].text, '开始');
+  assert.equal(replay.params.item.content[0].text, '启动');
   await a.ask(4, '开始');
   assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [{ role: 'user', content: '结束' }]);
   a.close();
@@ -369,16 +373,17 @@ test('usage separates validation retries and rejections from backend outages wit
     session_id: 's',
     message: { id: 'm', role: 'assistant', content: [{ type: 'text', text: 'Look at `hidden-call`.' }] },
   });
-  assert.equal(failed.message.content[0].text, 'Look at `hidden-call`.');
+  assert.equal(failed.message.content[0].text, '译文缺少标记 `hidden-call`.');
+  assert.equal(a.calls.at(-1).messages.at(-1).content, 'Look at');
   a.close();
   const report = usageReport(dir);
-  assert.equal(report.totals.requests, 2);
+  assert.equal(report.totals.requests, 4);
   assert.equal(report.totals.failures, 0);
   assert.deepEqual(
     report.validation.map(({ kind, reason, action, count }) => [kind, reason, action, count]),
     [
       ['output', 'lost_placeholder', 'blocked', 1],
-      ['output', 'lost_placeholder', 'retry', 1],
+      ['output', 'lost_placeholder', 'retry', 2],
     ]
   );
   assert.doesNotMatch(JSON.stringify(report), /hidden-call|译文缺少|Look at/);
@@ -404,8 +409,8 @@ test('public narration is isolated from adjacent unmarked reasoning, tools, and 
   assert.equal(a.calls.length, 1);
   assert.doesNotMatch(JSON.stringify(a.calls), /private|do not send/);
   event.message.content[1].thinking = 'Check Bearer ' + 'x'.repeat(26);
-  const blocked = await a.rewriteOutput(structuredClone(event));
-  assert.deepEqual(blocked.message.content[1], { type: 'text', text: event.message.content[1].thinking });
+  const repaired = await a.rewriteOutput(structuredClone(event));
+  assert.deepEqual(repaired.message.content[1], { type: 'text', text: '检查中。 Bearer ' + 'x'.repeat(26) });
   assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx/);
   a.close();
 });
@@ -427,7 +432,8 @@ test('Claude restores an invalid paragraph from source while keeping validated t
     result: source,
   });
   assert.equal(final.result, display);
-  assert.equal(a.calls.length, 2);
+  assert.equal(a.calls.length, 5);
+  assert.ok(a.calls.slice(1).every((c) => !/Ready|Done|privateName/.test(JSON.stringify(c))));
   await a.rewriteInput(claudeUser('开始'));
   assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /第一段|丢失文件名|privateName|Checked/);
   a.close();
@@ -463,10 +469,9 @@ test('a Chinese task title is dropped without losing the report or a T3 pointer'
 
 test('a report that cannot be translated becomes a task_status pointer and the session continues', async () => {
   const cases = [
-    ['见 `中文标识` 的结果', 'Missing literal.', 1],
-    ['密钥 sk-' + 'x'.repeat(24), 'Missing literal.', 1],
-    ['长'.repeat(32001), undefined, 0],
-    ['```\n没有结束', undefined, 0],
+    ['见 `中文标识` 的结果', '未翻译', 1],
+    ['密钥 sk-' + 'x'.repeat(24), '未翻译', 1],
+    ['长'.repeat(400001), undefined, 0],
     ['暂不修改文件', '未翻译', 1],
     [unavailable + '\n暂不修改文件', '未翻译', 1],
   ];
@@ -481,7 +486,7 @@ test('a report that cannot be translated becomes a task_status pointer and the s
 });
 
 test('one envelope with several reports isolates the report that fails', async () => {
-  const a = fixture('claude');
+  const a = fixture('claude', { candidate: '未翻译' });
   const text = [
     heading('completed', '"A" ') + ':\n开始\n\n开始',
     heading('failed', '"B" ') + ':\n缺少 `中文`',
@@ -491,7 +496,7 @@ test('one envelope with several reports isolates the report that fails', async (
   const out = await a.rewriteInput(claudeUser(text));
   const parts = out.message.content.split(/\n\n(?=Delegated task)/);
   assert.equal(parts.length, 4);
-  assert.ok(parts[0].startsWith(heading('completed', '"A" ') + ':\n'));
+  assert.equal(parts[0], heading('completed', '"A" ') + ':\nStart\n\nStart');
   assert.equal(parts[1], pointer('failed', '"B" '));
   assert.equal(parts[2], pointer('cancelled', '"C" '));
   assert.equal(parts[3], heading('completed') + ':\n[Child reply translation unavailable.]');
@@ -517,18 +522,32 @@ test('scheduled tasks and T3 tool messages keep their sender note', async () => 
   }
 });
 
-test('a blocked prompt names its cause without quoting the message', async () => {
-  for (const [text, reason] of [
-    ['```\n开始', /代码块/],
-    ['长'.repeat(32001), /32000/],
+test('an oversized prompt or a service refusal names its cause without quoting the message', async () => {
+  for (const [text, status, reason, count] of [
+    ['长'.repeat(400001), undefined, /40 万/, 0],
+    ['中文标识', 422, /拒绝翻译/, 3],
   ]) {
-    const a = fixture('claude');
+    const a = fixture('claude', { status });
     const [message] = (await a.rewriteInput(claudeUser(text))).message.errors;
     assert.match(message, reason);
-    assert.doesNotMatch(message, /xxx|中文标识|长长/);
-    assert.equal(a.calls.length, 0);
+    assert.doesNotMatch(message, /中文标识|长长/);
+    assert.equal(a.calls.length, count);
     a.close();
   }
+});
+
+test('a Chinese sender note is translated as prose and reports retain CRLF separators', async () => {
+  const note = '[T3 Code: 检查]\n\n';
+  const a = fixture('claude', { candidate: '[T3 Code: Inspect]\n\nStart' });
+  const translated = await a.rewriteInput(claudeUser(note + '开始'));
+  assert.equal(translated.message.content, '[T3 Code: Inspect]\n\nStart');
+  assert.match(a.calls[0].messages.at(-1).content, /T3 Code: 检查/);
+  const prefix = '[T3 Code: a report]\r\n\r\n';
+  const reports = prefix + heading('completed') + ':\r\n开始\r\n\r\n' + heading('failed') + ':\r\n结束';
+  const out = await a.rewriteInput(claudeUser(reports));
+  assert.equal(out.message.content, reports.replace('开始', 'Start').replace('结束', 'Finish'));
+  assert.doesNotMatch(JSON.stringify(a.calls.slice(1)), /a report|Delegated task/);
+  a.close();
 });
 
 test('Claude retains the exact user envelope across an outage and accepts an explicit retry only once', async () => {
@@ -543,6 +562,7 @@ test('Claude retains the exact user envelope across an outage and accepts an exp
     assert.equal(error.num_turns, 0);
     assert.match(error.errors[0], /翻译服务暂不可用.*未发送.*重试/);
     assert.doesNotMatch(JSON.stringify(error), /不要部署|fetch failed/);
+    assert.equal(error.user_message_uuid, input.uuid);
     assert.deepEqual(error.user_message_uuids, [input.uuid]);
     assert.deepEqual(input, original);
     assert.equal(a.calls.length, 1);
@@ -559,16 +579,59 @@ test('Claude retains the exact user envelope across an outage and accepts an exp
   }
 });
 
+test('an empty balance or a refused key is named once, and replies stay readable', async () => {
+  for (const [status, input, output] of [
+    [402, /余额不足.*充值/, /余额不足.*英文原文/],
+    [401, /拒绝访问.*检查插件配置/, /拒绝访问.*英文原文/],
+  ]) {
+    for (const provider of ['codex', 'antigravity']) {
+      const a = fixture(provider, { status });
+      const { error } = (await a.ask(1, '开始')).message;
+      assert.match(error.message, input);
+      assert.equal(a.calls.length, 1);
+      a.close();
+    }
+    const options = { status };
+    const a = fixture('claude', options);
+    const session_id = 's';
+    const reply = (id, text) => a.rewriteOutput({ type: 'assistant', session_id, message: { id, role: 'assistant', content: [{ type: 'text', text }] } });
+    const refused = await a.rewriteInput({ type: 'user', uuid: 'p1', session_id, message: { role: 'user', content: '开始' } });
+    assert.match(refused.message.errors[0], input);
+    const first = await reply('m1', 'Start');
+    assert.ok(first instanceof Batch);
+    assert.deepEqual([first.messages[0].subtype, first.messages[0].level, first.messages[0].session_id], ['informational', 'warning', 's']);
+    assert.match(first.messages[0].content, output);
+    assert.equal(first.messages[1].message.content[0].text, 'Start');
+    assert.equal((await reply('m2', 'Next?')).message.content[0].text, 'Next?');
+    options.status = undefined;
+    assert.equal((await reply('m3', 'Done.')).message.content[0].text, '完成。');
+    options.status = status;
+    assert.ok((await reply('m4', 'Start again')) instanceof Batch);
+    a.close();
+  }
+});
+
 test('Claude never ends a running task when translation of a steer is unavailable', async () => {
   const opts = {};
   const a = fixture('claude', opts);
   await a.rewriteInput({ ...claudeUser('开始'), uuid: 'main' });
   opts.offline = true;
   const steer = { ...claudeUser('不要部署'), uuid: 'follow' };
-  const local = (await a.rewriteInput(steer)).message;
+  const { message: local, more } = await a.rewriteInput(steer);
   assert.equal(local.type, 'command_lifecycle');
   assert.equal(local.command_uuid, 'follow');
   assert.equal(local.state, 'refused');
+  assert.match(local.reason, /翻译服务暂不可用.*未发送/);
+  assert.equal(more.length, 1);
+  const [notice] = more;
+  assert.equal(notice.type, 'system');
+  assert.equal(notice.subtype, 'informational');
+  assert.equal(notice.level, 'warning');
+  assert.equal(notice.content, local.reason);
+  assert.equal(notice.session_id, local.session_id);
+  const anonymous = await a.rewriteInput(claudeUser('不要部署'));
+  assert.deepEqual(anonymous.more, []);
+  assert.deepEqual(anonymous.message, { ...notice, uuid: anonymous.message.uuid });
   assert.equal(steer.message.content, '不要部署');
   opts.offline = false;
   const result = await a.rewriteOutput({
@@ -590,4 +653,116 @@ test('A failed completion translation uses the T3 pointer without leaking the re
   assert.equal(message.content, pointer('completed'));
   assert.equal(a.calls.length, 1);
   a.close();
+});
+
+const hint = '11111111-aaaa-4444-8888-123456abcdef';
+const actual = '22222222-bbbb-4444-9999-123456abcdef';
+const prompt = (uuid, text, session = 's') => ({ ...claudeUser(text, session), uuid });
+const success = (fields = {}) => ({ type: 'result', subtype: 'success', session_id: 's', ...fields });
+
+test('Claude session flags handle resume, fork, explicit ID and missing arguments', () => {
+  assert.equal(claudeSession(['--resume', hint]), hint);
+  assert.equal(claudeSession(['--resume=' + hint]), hint);
+  assert.equal(claudeSession(['--resume', hint, '--fork-session']), undefined);
+  assert.equal(claudeSession(['--resume=' + hint, '--fork-session', '--session-id', actual]), actual);
+  assert.equal(claudeSession(['--session-id=' + actual, '--resume', hint]), actual);
+  for (const args of [[], ['--resume'], ['--resume', 'latest'], ['--session-id=']])
+    assert.equal(claudeSession(args), undefined);
+});
+
+async function historyFixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'claude-history-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  function open(options) {
+    const adapter = fixture('claude', { dir, ...options });
+    t.after(() => adapter.close());
+    return adapter;
+  }
+  async function persisted(session = 's') {
+    const reader = fixture('claude', { dir });
+    try {
+      await reader.rewriteInput(claudeUser('检查', session));
+      return reader.calls[0].messages.slice(1, -1).map((m) => m.content);
+    } finally {
+      reader.close();
+    }
+  }
+  return { open, persisted };
+}
+
+test('a launch hint supplies context before init and only pending records move to the announced session', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const seed = open();
+  await seed.rewriteInput(prompt('old', '开始', hint));
+  await seed.rewriteOutput(success({ session_id: hint, user_message_uuid: 'old' }));
+  const a = open({ sessionHint: claudeSession(['--resume', hint]) });
+  await a.rewriteInput(prompt('new', '结束', ''));
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), [{ role: 'user', content: '开始' }]);
+  await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: actual });
+  await a.rewriteOutput(success({ session_id: actual, user_message_uuid: 'new' }));
+  assert.deepEqual(await persisted(hint), ['开始']);
+  assert.deepEqual(await persisted(actual), ['结束']);
+});
+
+test('only named prompts become durable, background results leave pending prompts active', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const a = open();
+  await a.rewriteInput(prompt('first', '开始'));
+  await a.rewriteInput(prompt('second', '结束'));
+  await a.rewriteInput(prompt('third', '检查'));
+  await a.rewriteOutput(success({ origin: { kind: 'task-notification' } }));
+  assert.deepEqual(await persisted(), []);
+  await a.rewriteOutput(success({ user_message_uuid: 'first' }));
+  assert.deepEqual(await persisted(), ['开始']);
+  const rejected = () => a.rewriteInput(prompt('failed', '长'.repeat(400001)));
+  assert.equal((await rejected()).message.state, 'refused');
+  await a.rewriteOutput(success({ user_message_uuids: ['second', 'third'] }));
+  assert.deepEqual(await persisted(), ['开始', '结束', '检查']);
+  assert.equal((await rejected()).message.type, 'result');
+});
+
+test('pre-init prompts remain individually identifiable after the session is announced', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const a = open();
+  await a.rewriteInput(prompt('first', '开始', ''));
+  await a.rewriteInput(prompt('second', '结束', ''));
+  await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 's' });
+  await a.rewriteOutput(success({ user_message_uuid: 'first' }));
+  assert.deepEqual(await persisted(), ['开始']);
+  await a.rewriteOutput(success({ user_message_uuid: 'second' }));
+  assert.deepEqual(await persisted(), ['开始', '结束']);
+});
+
+test('a result arriving during the next translation cannot duplicate the preceding turn', async (t) => {
+  const { open, persisted } = await historyFixture(t);
+  const translating = Promise.withResolvers(), resume = Promise.withResolvers();
+  const a = open({ beforeReply(q) {
+    if (q !== '结束') return;
+    translating.resolve();
+    return resume.promise;
+  } });
+  await a.rewriteInput(prompt('first', '开始'));
+  const next = a.rewriteInput(prompt('second', '结束'));
+  await translating.promise;
+  const result = a.rewriteOutput(success({ user_message_uuid: 'first' }));
+  resume.resolve();
+  await Promise.all([result, next]);
+  assert.deepEqual(await persisted(), ['开始']);
+  await a.rewriteOutput(success({ user_message_uuid: 'second' }));
+  assert.deepEqual(await persisted(), ['开始', '结束']);
+});
+
+test('an outage answers a permission request without Chinese and without stalling Claude', async (t) => {
+  const a = fixture('claude', { offline: true });
+  t.after(() => a.close());
+  const msg = {
+    type: 'control_response',
+    response: { subtype: 'success', request_id: 'permission', response: { behavior: 'deny', message: '不要执行' } },
+  };
+  assert.equal(a.urgentInput(msg), false);
+  const out = await a.rewriteInput(msg);
+  assert.equal(a.calls.length, 1);
+  assert.equal(out.response.request_id, 'permission');
+  assert.equal(out.response.response.behavior, 'deny');
+  assert.match(out.response.response.message, /could not be translated.*ask for the answer again/);
 });

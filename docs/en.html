@@ -55,8 +55,8 @@
     <main>
       <section class="hero wrap">
         <div>
-          <a class="release" href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.4"
-            ><b>v0.4.4</b> Translation without a review pass
+          <a class="release" href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.5"
+            ><b>v0.4.5</b> Complete translations, also for questions and plans
             <svg
               aria-hidden="true"
               viewBox="0 0 24 24"
@@ -251,7 +251,8 @@
             <summary>What happens to tools and approvals?</summary>
             <p>
               The plugin only translates chat text and does not review safety or judge permissions. Commands
-              and approval events pass through unchanged. Sign-in, tools and action approvals stay with the
+              and action approvals pass through unchanged. Claude's questions and plans are shown in
+              Chinese. Sign-in, tools and action approvals stay with the
               native client. Project instructions, tool results and files may reach the agent separately.
             </p>
           </details>
@@ -259,7 +260,7 @@
             <summary>Should I retry a failed translation?</summary>
             <p>
               If translation is unavailable, the input stays in T3 for manual retry. The agent receives
-              no untranslated prose. If a reply cannot be translated, you see the original reply.
+              no untranslated prose. An empty balance or a refused key is named. If a reply cannot be translated, you see the original reply.
               Check the task before running it again.
             </p>
           </details>

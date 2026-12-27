@@ -1,119 +1,43 @@
 // SPDX-License-Identifier: MIT
-import { delegatedPrefix, deliverCompletions } from './delegated.mjs';
 import { randomUUID } from 'node:crypto';
+import { delegatedPrefix, deliverCompletions } from './delegated.mjs';
 import { Batch, LocalReply } from './framing.mjs';
 import { PartialDisplayError } from './protect.mjs';
+import { displayQuestions } from './questions.mjs';
 
 const DEFAULT_FAILURE_TEXT = '[Translation failed]';
 const MAX_TURN_SESSIONS = 16;
 const UNSCOPED_SESSION = Symbol('unscoped');
 
-const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
-// T3 supplies local screenshots as inline image blocks. Opaque image bytes
-// belong only to the selected Claude CLI, never to the text translator.
-function isInlineImage(block) {
-  const src = block.source;
-  if (
-    block.type !== 'image' ||
-    !isPlainObject(src) ||
-    src.type !== 'base64' ||
-    !imageTypes.has(src.media_type) ||
-    typeof src.data !== 'string'
-  )
-    return false;
-  const { data } = src;
-  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
-  return (
-    data.length > 0 &&
-    data.length % 4 === 0 &&
-    !/[^A-Za-z0-9+/]/.test(data.slice(0, data.length - padding)) &&
-    Object.keys(block).every((key) => key === 'type' || key === 'source') &&
-    Object.keys(src).every((key) => ['type', 'media_type', 'data'].includes(key))
-  );
-}
-
-const SYSTEM_TAG_NAMES = new Set([
-  'system-reminder',
-  'developer-instructions',
-  'local-command-caveat',
-  'local-command-stdout',
-  'local-command-stderr',
-  'command-name',
-  'command-message',
-  'command-args',
-]);
-
-const SYSTEM_TAG_PROBE_RE =
-  /<\/?(?:system-reminder|developer-instructions|local-command-caveat|local-command-stdout|local-command-stderr|command-name|command-message|command-args)(?:\s[^>]*)?>/i;
-
-const OPEN_TAG_AT_RE = /<([a-z][a-z0-9-]*)(?:\s[^>]*)?>/iy;
-const ANY_TAG_RE = /<(\/)?([a-z][a-z0-9-]*)(?:\s[^>]*)?>/gi;
+const han = /\p{Script=Han}/u;
+// T3 recognizes these CLI messages by their exact English wording.
+const statusText = /^\s*(?:API Error\b|Goal set: |Goal active: |Goal cleared\b|No goal set\b|Stop says: )/;
+const accountFaults = {
+  balance: '翻译服务的账户余额不足，回复先显示英文原文。充值后会自动恢复翻译。',
+  access: '翻译服务拒绝访问，密钥无效或没有权限，回复先显示英文原文。请检查插件配置。',
+};
+const untranslatedAnswer =
+  '[The user wrote an answer, but it could not be translated because the translation service failed. Tell the user and ask for the answer again.]';
+// The wrapping that Claude Code adds around the report of a subagent.
+const reportHead = /^\s*<tools-used-before-summary>[^<]*<\/tools-used-before-summary>\s*/;
+const handBack = /^\[Subagent hand-back\] [^\n]* The report follows:\n/;
+const reportTail =
+  /(?:(?:^|\n)agentId: ([\w-]+) \(use SendMessage with to: '\1'[^\n]*\)\s*)?(?:(?:^|\n)<usage>[^<]*<\/usage>\s*)?$/;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function hasNonEmptyAttachment(value) {
-  if (value === undefined || value === null || value === false) return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === 'string') return value.trim().length > 0;
-  if (typeof value === 'object') return Object.keys(value).length > 0;
-  return Boolean(value);
-}
-
-/**
- * Classifies user text with respect to known CLI system/command wrapper tags.
- * Returns "translate" for ordinary text, "passthrough" when the entire string
- * consists solely of balanced wrapper blocks, or "reject" for mixed/unclosed tags.
- */
-function classifyInputText(text) {
-  if (!SYSTEM_TAG_PROBE_RE.test(text)) {
-    return 'translate';
-  }
-
-  let pos = 0;
-  let blockCount = 0;
-
-  while (pos < text.length) {
-    while (pos < text.length && /\s/.test(text[pos])) {
-      pos += 1;
-    }
-    if (pos >= text.length) break;
-
-    OPEN_TAG_AT_RE.lastIndex = pos;
-    const openMatch = OPEN_TAG_AT_RE.exec(text);
-    if (!openMatch) {
-      return 'reject';
-    }
-
-    const tagName = openMatch[1].toLowerCase();
-    if (!SYSTEM_TAG_NAMES.has(tagName)) {
-      return 'reject';
-    }
-
-    let depth = 1;
-    ANY_TAG_RE.lastIndex = OPEN_TAG_AT_RE.lastIndex;
-
-    while (depth > 0) {
-      const next = ANY_TAG_RE.exec(text);
-      if (!next) {
-        return 'reject';
-      }
-      if (next[2].toLowerCase() === tagName) {
-        depth += next[1] ? -1 : 1;
-      }
-    }
-
-    pos = ANY_TAG_RE.lastIndex;
-    blockCount += 1;
-  }
-
-  return blockCount > 0 ? 'passthrough' : 'reject';
-}
-
 function scopeKeyFor(msg) {
-  return typeof msg.parent_tool_use_id === 'string' ? msg.parent_tool_use_id : '';
+  const parent = typeof msg.parent_tool_use_id === 'string' ? msg.parent_tool_use_id : '';
+  return (readSessionId(msg) ?? '') + '\0' + parent;
+}
+
+// The same rule as T3: since Claude 5.1, the second of two thinking blocks in
+// a message is a public progress update when a tool call follows it.
+function writesUpdatesAsThinking(model) {
+  const version = /claude-[a-z]+-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(model ?? '');
+  return !!version && (version[1] > 5 || (version[1] === '5' && Number(version[2] ?? 0) >= 1));
 }
 
 function hasParentToolUse(msg) {
@@ -129,36 +53,45 @@ function readSessionId(msg) {
   return undefined;
 }
 
-function isPassThroughUserEnvelope(msg) {
-  if (msg.isSynthetic === true || msg.isReplay === true || msg.isMeta === true) {
-    return true;
-  }
-  if (msg.parent_tool_use_id !== undefined && msg.parent_tool_use_id !== null) {
-    return true;
-  }
-  if (typeof msg.subtype === 'string' && msg.subtype.length > 0) {
-    return true;
-  }
-  if (
-    Object.hasOwn(msg, 'tool_use_result') &&
-    msg.tool_use_result !== undefined &&
-    msg.tool_use_result !== null
-  ) {
-    return true;
-  }
-  if (isPlainObject(msg.origin) && typeof msg.origin.kind === 'string' && msg.origin.kind !== 'human') {
-    return true;
-  }
-  if (!isPlainObject(msg.message) || msg.message.role !== 'user') {
-    return true;
-  }
-  return false;
+// Any text that travels to the model as user text is translated, whatever
+// metadata surrounds it. Only results of tools stay as they are.
+function carriesUserText(msg) {
+  return (
+    isPlainObject(msg) &&
+    msg.type === 'user' &&
+    isPlainObject(msg.message) &&
+    msg.message.role === 'user' &&
+    (msg.tool_use_result === undefined || msg.tool_use_result === null)
+  );
+}
+
+// Machine text without Chinese needs no work and is no part of the dialogue.
+function machineText(msg) {
+  const marked =
+    msg.isSynthetic === true ||
+    msg.isReplay === true ||
+    msg.isMeta === true ||
+    hasParentToolUse(msg) ||
+    !!msg.subtype ||
+    (isPlainObject(msg.origin) && typeof msg.origin.kind === 'string' && msg.origin.kind !== 'human');
+  return marked && !han.test(JSON.stringify(msg.message.content));
+}
+
+function echoedPrompts(msg) {
+  if (Array.isArray(msg.user_message_uuids)) return msg.user_message_uuids.filter((id) => typeof id === 'string');
+  return typeof msg.user_message_uuid === 'string' ? [msg.user_message_uuid] : [];
+}
+
+function boundedAdd(set, value, limit = 512) {
+  if (set.size >= limit) set.delete(set.keys().next().value);
+  set.add(value);
 }
 
 /**
  * Creates a bidirectional message adapter for Claude Code CLI Agent SDK
- * stream-json traffic. Translates only ordinary user text, final assistant
- * text blocks, explicitly marked public narration and successful result bodies.
+ * stream-json traffic. Translates user text on its way to the model, and on
+ * its way to the user: replies, progress updates, subagent reports, questions,
+ * plans, notices and successful results. Tool traffic and errors stay as is.
  */
 export function createClaude({
   translate,
@@ -179,15 +112,29 @@ export function createClaude({
   // content_block_stop events are dropped cleanly without cross-scope collisions.
   const hiddenTextBlocks = new Map();
 
-  // Current process session announced by `system/init`. Used as fallback for
-  // messages missing `session_id` until a conflicting top-level session appears.
-  let initSessionId = undefined;
-  let awaitingResult = false;
+  // Session of this process. The launch arguments name it before `system/init`
+  // does. Used for messages without `session_id` until a conflicting one appears.
+  let initSessionId = sessionHint;
   const localSessionId = sessionHint || randomUUID();
+  // Prompts sent to the CLI that have no result yet.
+  const outstanding = new Set();
+  let replying = false;
+  // An interrupt also withdraws prompts that are still being translated.
+  const arriving = new Set();
+  const withdrawn = new WeakSet();
+  let held;
+  const questions = new Map();
+  const agentCalls = new Set();
+  const agentTasks = new Map();
+  const reports = new Map();
+  let lastBlock = null;
+  // A fault that only the user can remove, and the one already reported.
+  let fault, told;
   const hookId = translate.compact ? 'translation-compact-' + randomUUID() : null;
   let registered = false;
-  let firstInput = true;
+  // Records of prompts sent before the CLI has named its first session.
   let unbound = null;
+  let opened = false;
 
   // Per-session turn caches so different sessions or ID-less messages never
   // reuse each other's assistant or result translations.
@@ -243,21 +190,18 @@ export function createClaude({
     return set;
   }
 
-  async function translateStrict(text, direction, sessionId) {
-    const delivered = await deliverCompletions(text, failureText, (body) => translate(body, direction, {}));
+  // Deliver one user text. A T3 note about the sender and the header of a
+  // delegated result are T3's own statements and stay verbatim.
+  async function deliver(text, sessionId, signal) {
+    const note = delegatedPrefix(text);
+    if (note) return note + (note.length < text.length ? await deliver(text.slice(note.length), null, signal) : '');
+    const meta = sessionId === null ? { signal } : { sessionId, signal };
+    const delivered = await deliverCompletions(text, failureText, (body) => translate(body, 'in', { signal }));
     if (delivered !== null) return delivered;
-    const prefix = delegatedPrefix(text);
-    if (prefix) return prefix + (await translate(text.slice(prefix.length), direction, {}));
-    if (/^\s*\[T3 Code:/i.test(text)) {
-      if (/\p{Script=Han}/u.test(text)) throw Error('Unsupported machine frame');
-      return text;
-    }
     const result =
-      unbound && sessionId === undefined
-        ? await unbound.translate(text)
-        : await translate(text, direction, { sessionId });
-    if (typeof result !== 'string') {
-      throw new TypeError(`translate(${direction}) must return a string`);
+      unbound && sessionId === undefined ? await unbound.translate(text, { ...meta, prompt: held?.prompt }) : await translate(text, 'in', meta);
+    if (typeof result !== 'string' || (text.trim() && !result.trim())) {
+      throw new TypeError('translate(in) must return a string');
     }
     return result;
   }
@@ -268,11 +212,70 @@ export function createClaude({
       if (typeof result !== 'string' || !result.trim() || result === failureText) {
         return { text, ok: false };
       }
+      fault = told = undefined;
       return { text: result, ok: true };
     } catch (error) {
+      fault = accountFaults[error?.reason];
       if (error instanceof PartialDisplayError) return { text: error.display, ok: false, partial: true };
       return { text, ok: false };
     }
+  }
+
+  // Reports and plans can reach T3 through several messages. T3 drops a repeat
+  // only if it is the same text, so show one translation everywhere.
+  async function display(text) {
+    const key = text.trim().replace(/\s+/g, ' ');
+    if (!key) return text;
+    if (!reports.has(key)) {
+      const { text: shown } = await translateOutputSafe(text, undefined);
+      if (reports.size >= 64) reports.delete(reports.keys().next().value);
+      reports.set(key, shown);
+    }
+    return reports.get(key);
+  }
+
+  async function displayReport(text) {
+    if (text.startsWith('Async agent launched successfully.')) return text;
+    const tail = reportTail.exec(text)[0];
+    let body = tail ? text.slice(0, -tail.length) : text;
+    let head = reportHead.exec(body)?.[0] ?? '';
+    body = body.slice(head.length);
+    const mark = handBack.exec(body)?.[0];
+    if (!mark) return head + (await display(body)) + tail;
+    head += mark;
+    const shown = await display(body.slice(mark.length).replace(/^ {2}/gm, ''));
+    return head + shown.replace(/^(?=.)/gm, '  ') + tail;
+  }
+
+  async function displayReports(value) {
+    if (typeof value === 'string') return displayReport(value);
+    if (!Array.isArray(value)) return value;
+    const blocks = [];
+    for (const block of value)
+      blocks.push(
+        block?.type === 'text' && typeof block.text === 'string'
+          ? { ...block, text: await displayReport(block.text) }
+          : block
+      );
+    return blocks;
+  }
+
+  // T3 shows the result of a subagent call as that agent's final answer.
+  async function handleToolResult(msg) {
+    const content = msg.message?.content;
+    if (!Array.isArray(content)) return msg;
+    const found = content.filter(
+      (block) => block?.type === 'tool_result' && agentCalls.has(block.tool_use_id) && block.is_error !== true
+    );
+    if (!found.length) return msg;
+    for (const block of found) block.content = await displayReports(block.content);
+    const structured = msg.tool_use_result;
+    if (found.length === 1 && isPlainObject(structured)) {
+      structured.content = await displayReports(structured.content);
+      if (structured.content === undefined) delete structured.content;
+      if (typeof structured.result === 'string') structured.result = await displayReport(structured.result);
+    }
+    return msg;
   }
 
   function lookupResultCache(sessionKey, sourceText) {
@@ -325,7 +328,8 @@ export function createClaude({
       }
 
       case 'content_block_delta': {
-        if (isPlainObject(event.delta) && event.delta.type === 'text_delta') {
+        // A hidden block has no start, so none of its deltas may be visible.
+        if (event.delta?.type === 'text_delta' || hiddenTextBlocks.get(scope)?.has(event.index)) {
           return null;
         }
         return msg;
@@ -414,14 +418,43 @@ export function createClaude({
       typeof msg.message.id === 'string' ? msg.message.id : typeof msg.uuid === 'string' ? msg.uuid : null;
 
     const currentTextEntries = [];
+    const synthetic = msg.message.model === '<synthetic>';
 
     for (const block of msg.message.content) {
-      if (!isPlainObject(block) || block.type !== 'text' || typeof block.text !== 'string') {
+      if (!isPlainObject(block)) continue;
+      if (block.type === 'tool_use') {
+        if (['Agent', 'Task'].includes(block.name)) boundedAdd(agentCalls, block.id);
+        if (block.name === 'ExitPlanMode' && typeof block.input?.plan === 'string')
+          block.input = { ...block.input, plan: await display(block.input.plan) };
+      }
+      if (isTopLevel) {
+        const id = msg.message.id;
+        if (
+          block.type === 'thinking' &&
+          id &&
+          lastBlock?.id === id &&
+          lastBlock.thinking &&
+          !msg.narration_block_indexes &&
+          writesUpdatesAsThinking(msg.message.model) &&
+          typeof block.thinking === 'string'
+        )
+          block.thinking = await display(block.thinking);
+        lastBlock = { id, thinking: block.type === 'thinking' };
+      }
+      if (block.type !== 'text' || typeof block.text !== 'string') {
         continue;
       }
 
       const source = block.text;
       if (source.trim() === '') {
+        continue;
+      }
+      if (synthetic && statusText.test(source)) {
+        currentTextEntries.push({ source, translated: source });
+        continue;
+      }
+      if (isSubagent) {
+        block.text = await display(source);
         continue;
       }
 
@@ -458,13 +491,20 @@ export function createClaude({
     const sessionId = resolveSessionId(msg);
     const sessionKey = isSubagent ? undefined : (sessionId ?? UNSCOPED_SESSION);
     const isSuccessResult = (msg.subtype === undefined || msg.subtype === 'success') && msg.is_error !== true;
-    if (isTopLevel && msg.origin?.kind !== 'task-notification') awaitingResult = false;
+    const background = msg.origin?.kind === 'task-notification';
+    const prompts = echoedPrompts(msg);
+    if (isTopLevel) {
+      replying = false;
+      lastBlock = null;
+      if (prompts.length) for (const id of prompts) outstanding.delete(id);
+      else if (!background) outstanding.clear();
+    }
 
     if (isSuccessResult && typeof msg.result === 'string' && msg.result.trim() !== '') {
       const cached = isTopLevel ? lookupResultCache(sessionKey, msg.result) : null;
       if (cached !== null) {
         msg.result = cached;
-      } else {
+      } else if (msg.terminal_reason !== 'api_error' && !statusText.test(msg.result)) {
         const outcome = await translateOutputSafe(msg.result, sessionId);
         msg.result = outcome.text;
       }
@@ -473,7 +513,7 @@ export function createClaude({
     if (isTopLevel) {
       resetTurnCaches(sessionKey);
       try {
-        await translate.endClaude?.(sessionId, isSuccessResult);
+        await translate.endClaude?.(sessionId, isSuccessResult, prompts.length || background ? prompts : undefined);
       } catch {
         process.stderr.write('t3-agent-translate: could not save confirmed dialogue.\n');
         return msg;
@@ -495,126 +535,50 @@ export function createClaude({
     return msg;
   }
 
-  async function translateInput(msg) {
-    if (!isPlainObject(msg) || msg.type !== 'user') {
-      return msg;
-    }
-
-    if (isPassThroughUserEnvelope(msg)) {
-      return msg;
-    }
-
-    if (
-      hasNonEmptyAttachment(msg.attachments) ||
-      hasNonEmptyAttachment(msg.files) ||
-      hasNonEmptyAttachment(msg.images)
-    ) {
-      throw new Error('Refusing to translate user message with attachments');
-    }
-
-    unbound = firstInput && !initSessionId && !readSessionId(msg) ? translate.stageInitial?.() : null;
-    firstInput = false;
+  async function translateInput(msg, signal) {
     const content = msg.message.content;
-
+    const sessionId = resolveSessionId(msg);
     if (typeof content === 'string') {
-      if (content.trim() === '') {
-        return msg;
-      }
-      const mode = classifyInputText(content);
-      if (mode === 'passthrough') {
-        return msg;
-      }
-      if (mode === 'reject') {
-        throw new Error('Refusing to translate user message with unsafe system or command markup');
-      }
-      const sessionId = resolveSessionId(msg);
-      const translated = await translateStrict(content, 'in', sessionId);
-      msg.message.content = translated;
-      resetTurnCaches(sessionId ?? UNSCOPED_SESSION);
-      return msg;
-    }
-
-    if (Array.isArray(content)) {
-      const pending = [];
-
-      for (let i = 0; i < content.length; i += 1) {
-        const block = content[i];
-        if (!isPlainObject(block)) {
-          throw new Error('Refusing to translate user message with invalid content block');
-        }
-        if (block.type === 'tool_result' || isInlineImage(block)) {
-          continue;
-        }
-        if (block.type !== 'text') {
-          throw new Error(
-            `Refusing to translate user message with unsupported block type: ${String(block.type)}`
-          );
-        }
-        if (typeof block.text !== 'string') {
-          throw new Error('Refusing to translate user message with non-string text block');
-        }
-        if (Array.isArray(block.citations) && block.citations.length > 0) {
-          throw new Error('Refusing to translate user message with citations');
-        }
-        if (block.text.trim() === '') {
-          continue;
-        }
-        const mode = classifyInputText(block.text);
-        if (mode === 'passthrough') {
-          continue;
-        }
-        if (mode === 'reject') {
-          throw new Error('Refusing to translate user message with unsafe system or command markup');
-        }
-        pending.push({ index: i, text: block.text });
-      }
-
-      if (pending.length === 0) {
-        return msg;
-      }
-
-      // Translate all queued blocks before mutating msg so failures leave no partial edits.
-      const sessionId = resolveSessionId(msg);
+      if (content.trim()) msg.message.content = await deliver(content, sessionId, signal);
+    } else if (Array.isArray(content)) {
+      // Images, documents and tool results belong to the CLI only.
+      const texts = content.filter((block) => block?.type === 'text' && typeof block.text === 'string' && block.text.trim());
       const translateAll = async () => {
-        const translatedItems = [];
-        for (const item of pending) {
-          translatedItems.push({
-            index: item.index,
-            text: await translateStrict(item.text, 'in', sessionId),
-          });
-        }
-
-        return translatedItems;
+        const values = [];
+        for (const block of texts) values.push(await deliver(block.text, sessionId, signal));
+        return values;
       };
-      const translatedItems = translate.atomic
-        ? await translate.atomic(sessionId, translateAll)
-        : await translateAll();
-      for (const item of translatedItems) {
-        content[item.index].text = item.text;
-      }
-      resetTurnCaches(sessionId ?? UNSCOPED_SESSION);
-      return msg;
+      const values = translate.atomic ? await translate.atomic(sessionId, translateAll) : await translateAll();
+      // Edit only when every block succeeded, so a failure leaves no half.
+      if (!signal?.aborted) texts.forEach((block, i) => (block.text = values[i]));
     }
+    resetTurnCaches(sessionId ?? UNSCOPED_SESSION);
+    return msg;
+  }
 
-    throw new Error('Refusing to translate user message with unsupported content shape');
+  function notice(content, session_id) {
+    return { type: 'system', subtype: 'informational', level: 'warning', content, uuid: randomUUID(), session_id };
   }
 
   function rejectInput(msg, reason) {
-    if (msg?.type !== 'user' || isPassThroughUserEnvelope(msg)) throw Error('input blocked');
+    if (!carriesUserText(msg)) throw Error('input blocked');
     const session_id = readSessionId(msg) ?? initSessionId ?? localSessionId;
-    const uuid = randomUUID();
     const prompt = typeof msg.uuid === 'string' && msg.uuid ? msg.uuid : null;
-    // T3 steers an existing turn using the same input stream. Never emit
-    // a terminal result for a rejected steer and end the active task.
-    if (awaitingResult && prompt) {
-      return new LocalReply({
+    const interrupted = reason === null;
+    // T3 steers an existing turn using the same input stream. Never emit a
+    // terminal result for a rejected steer and end the active task. T3 drops a
+    // refused steer without a word, so a notice names the reason.
+    if (outstanding.size || replying) {
+      const lifecycle = {
         type: 'command_lifecycle',
         command_uuid: prompt,
-        state: 'refused',
-        reason,
-        uuid,
+        state: interrupted ? 'cancelled' : 'refused',
+        ...(interrupted ? {} : { reason }),
+        uuid: randomUUID(),
         session_id,
-      });
+      };
+      const messages = [...(prompt ? [lifecycle] : []), ...(interrupted ? [] : [notice(reason, session_id)])];
+      return messages.length ? new LocalReply(...messages) : null;
     }
     // The SDK correlates results with the original prompt UUID. Keep this
     // response local: no fake request, no model cost, no history commit.
@@ -622,9 +586,10 @@ export function createClaude({
       type: 'result',
       subtype: 'error_during_execution',
       is_error: true,
-      errors: [reason],
+      errors: [interrupted ? 'Interrupted before the message was sent.' : reason],
+      ...(interrupted ? { terminal_reason: 'aborted_streaming' } : {}),
       session_id,
-      uuid,
+      uuid: randomUUID(),
       ...(prompt ? { user_message_uuid: prompt, user_message_uuids: [prompt] } : {}),
       duration_ms: 0,
       duration_api_ms: 0,
@@ -642,6 +607,113 @@ export function createClaude({
     });
   }
 
+  // Called for frames that arrive while an earlier one is being translated.
+  // Returns true for those that must not wait for it.
+  function urgentInput(msg) {
+    const kind = msg.type === 'control_request' ? msg.request?.subtype : null;
+    if (kind === 'interrupt') {
+      for (const prompt of arriving) withdrawn.add(prompt);
+      arriving.clear();
+      held?.abort();
+      return true;
+    }
+    if (carriesUserText(msg)) arriving.add(msg);
+    if (msg.type === 'control_response') return !answersUser(msg);
+    return kind === 'stop_task' || ['control_cancel_request', 'keep_alive'].includes(msg.type);
+  }
+
+  const answersUser = (msg) =>
+    questions.has(msg.response?.request_id) || han.test(String(msg.response?.response?.message ?? ''));
+
+  // Return the answer to a question in Claude's own wording. Claude waits for
+  // it, so without a translation the reply says so instead of staying away.
+  async function handleAnswer(msg) {
+    const restore = questions.get(msg.response?.request_id);
+    questions.delete(msg.response?.request_id);
+    const answer = msg.response?.response;
+    const translateAnswer = async (text) => {
+      try {
+        return await translate(text, 'in', {});
+      } catch {
+        return untranslatedAnswer;
+      }
+    };
+    if (!isPlainObject(answer)) return msg;
+    if (typeof answer.message === 'string' && han.test(answer.message))
+      answer.message = await translateAnswer(answer.message);
+    if (restore && isPlainObject(answer.updatedInput))
+      answer.updatedInput = await restore(answer.updatedInput, translateAnswer);
+    return msg;
+  }
+
+  // Claude asks the user and submits plans through a permission request.
+  async function handlePermission(msg) {
+    const { tool_name: tool, input } = msg.request;
+    let shown, restore;
+    if (tool === 'AskUserQuestion') {
+      const question = await displayQuestions(input, async (slots) => {
+        try {
+          if (translate.fields) return await translate.fields(slots, 'out');
+        } catch {
+          return slots.map((slot) => slot.text);
+        }
+        return Promise.all(slots.map((slot) => display(slot.text)));
+      });
+      if (!question) return msg;
+      ({ input: shown, restore } = question);
+    } else if (tool === 'ExitPlanMode' && typeof input?.plan === 'string') {
+      const plan = await display(input.plan);
+      shown = { ...input, plan };
+      restore = (updated) => (updated.plan === plan ? { ...updated, plan: input.plan } : updated);
+    } else return msg;
+    if (questions.size >= 64) questions.delete(questions.keys().next().value);
+    questions.set(msg.request_id, restore);
+    return { ...msg, request: { ...msg.request, input: shown } };
+  }
+
+  async function handleSystem(msg) {
+    if (hasParentToolUse(msg)) return msg;
+    switch (msg.subtype) {
+      case 'compact_boundary': {
+        const id = readSessionId(msg) ?? initSessionId;
+        if (id)
+          await translate.compact?.(id, {
+            eventId: msg.uuid,
+            summary: msg.compact_metadata?.compact_summary,
+          });
+        return msg;
+      }
+      case 'init': {
+        const id = readSessionId(msg);
+        if (id && initSessionId && id !== initSessionId) translate.moveClaude?.(initSessionId, id);
+        initSessionId = id;
+        const initial = unbound;
+        unbound = null;
+        opened = true;
+        if (initial && id) await initial.commit(id);
+        return msg;
+      }
+      case 'task_started':
+        if (/agent|workflow/.test(msg.task_type ?? '') || agentCalls.has(msg.tool_use_id)) {
+          if (agentTasks.size >= 256) agentTasks.delete(agentTasks.keys().next().value);
+          agentTasks.set(msg.task_id, msg.description);
+        }
+        return msg;
+      case 'task_notification':
+        // T3 ignores a summary that only repeats the title.
+        if (typeof msg.summary === 'string' && agentTasks.has(msg.task_id) && msg.summary !== agentTasks.get(msg.task_id))
+          msg.summary = await displayReport(msg.summary);
+        return msg;
+      case 'informational':
+      case 'model_refusal_fallback':
+        if (typeof msg.content === 'string' && msg.level !== 'info' && !statusText.test(msg.content))
+          msg.content = await display(msg.content);
+        return msg;
+      default:
+        return msg;
+    }
+  }
+
   async function input(msg) {
     // Register an SDK observer for this process only. Keep all other hooks
     // intact. No files in Claude's configuration are changed.
@@ -656,25 +728,55 @@ export function createClaude({
       }
       return msg;
     }
-    const wasFirst = firstInput;
-    const staged = unbound;
+    arriving.delete(msg);
+    if (msg?.type === 'control_response') return handleAnswer(msg);
+    if (!carriesUserText(msg) || machineText(msg)) return msg;
+
+    const prompt = typeof msg.uuid === 'string' && msg.uuid ? msg.uuid : Symbol('prompt');
+    if (withdrawn.has(msg)) return rejectInput(msg, null);
+    cancelSuggestion();
+    const known = readSessionId(msg) ?? initSessionId;
+    // The CLI may announce its first session only after reading this input.
+    const stage = unbound;
+    const mark = stage?.length;
+    if (!known && !opened) unbound ??= translate.stageInitial?.() ?? null;
+    const controller = new AbortController();
+    held = { prompt, abort: () => controller.abort() };
+    const stopped = new Promise((resolve) => {
+      controller.signal.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const work = async () => {
+      const value = await translateInput(msg, controller.signal);
+      if (controller.signal.aborted) throw Error('interrupted');
+      return value;
+    };
     try {
-      if (msg?.type === 'user' && !isPassThroughUserEnvelope(msg)) {
-        cancelSuggestion();
-        const value = translate.stageClaude
-          ? await translate.stageClaude(readSessionId(msg) ?? initSessionId, () => translateInput(msg))
-          : await translateInput(msg);
-        awaitingResult = true;
-        return value;
-      }
-      return await translateInput(msg);
+      const value = await Promise.race([
+        translate.stageClaude ? translate.stageClaude(known, work, prompt) : work(),
+        stopped,
+      ]);
+      if (value === null) return rejectInput(msg, null);
+      outstanding.add(prompt);
+      return value;
     } catch (error) {
-      firstInput = wasFirst;
-      unbound = staged;
+      if (!known && unbound) {
+        unbound = stage;
+        stage?.truncate(mark);
+      }
+      if (controller.signal.aborted) return rejectInput(msg, null);
       throw error;
+    } finally {
+      held = undefined;
     }
   }
+  // Replies stay in English during such a fault. Say why, once.
   async function output(msg) {
+    const shown = await rewrite(msg);
+    if (!fault || fault === told || !shown || msg.type !== 'assistant') return shown;
+    told = fault;
+    return new Batch([notice(fault, readSessionId(msg) ?? initSessionId ?? localSessionId), shown]);
+  }
+  async function rewrite(msg) {
     if (!isPlainObject(msg)) {
       return msg;
     }
@@ -705,21 +807,13 @@ export function createClaude({
     }
     switch (msg.type) {
       case 'system':
-        if (msg.subtype === 'compact_boundary' && !hasParentToolUse(msg)) {
-          const id = readSessionId(msg) ?? initSessionId;
-          if (id)
-            await translate.compact?.(id, {
-              eventId: msg.uuid,
-              summary: msg.compact_metadata?.compact_summary,
-            });
-        }
-        if (msg.subtype === 'init' && !hasParentToolUse(msg)) {
-          firstInput = false;
-          initSessionId = readSessionId(msg);
-          const initial = unbound;
-          unbound = null;
-          if (initial && initSessionId) await initial.commit(initSessionId);
-        }
+        return handleSystem(msg);
+      case 'user':
+        return handleToolResult(msg);
+      case 'control_request':
+        return req?.subtype === 'can_use_tool' ? handlePermission(msg) : msg;
+      case 'control_cancel_request':
+        questions.delete(msg.request_id);
         return msg;
       case 'prompt_suggestion': {
         if (directSuggestion) return null;
@@ -728,19 +822,21 @@ export function createClaude({
         return translated.ok ? { ...msg, suggestion: translated.text } : null;
       }
       case 'stream_event':
+        if (msg.event?.type === 'message_start' && !hasParentToolUse(msg)) replying = true;
         return handleStreamEvent(msg);
       case 'assistant':
         unbound = null;
-        firstInput = false;
+        opened = true;
+        if (!hasParentToolUse(msg)) replying = true;
         return handleAssistant(msg);
       case 'result':
         unbound = null;
-        firstInput = false;
+        opened = true;
         return handleResult(msg);
       default:
         return msg;
     }
   }
 
-  return { input, output, rejectInput, close: cancelSuggestion };
+  return { input, output, rejectInput, urgentInput, close: cancelSuggestion };
 }
