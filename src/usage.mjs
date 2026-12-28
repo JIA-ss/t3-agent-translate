@@ -272,10 +272,18 @@ export function openUsage(dir) {
   verify(path);
   const DatabaseSync = loadSqlite();
   const db = new DatabaseSync(path);
-  // Metering runs on the chat path. Never let a lock hold up a message.
-  db.exec('PRAGMA busy_timeout=250; PRAGMA secure_delete=ON;');
-  db.exec(schema);
-  const upsert = db.prepare(upsertSql);
+  // Concurrent CLI starts race schema creation and bursts of auto-committed
+  // writes. Allow startup more time than an individual chat-path update.
+  let upsert;
+  try {
+    db.exec('PRAGMA busy_timeout=2000; PRAGMA secure_delete=ON;');
+    db.exec(schema);
+    upsert = db.prepare(upsertSql);
+    db.exec('PRAGMA busy_timeout=1000;');
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   let closed = false;
   return {
     record(entry) {

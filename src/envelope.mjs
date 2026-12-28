@@ -110,7 +110,7 @@ export function evidence(text) {
 
 export function commandPrefix(text) {
   return /^Ultrathink:\r?\n/.exec(text)?.[0] || delegatedPrefix(text) ||
-    /^\s*[/$][a-zA-Z][\w:.-]*(?=\s)/.exec(text)?.[0] || '';
+    /^\s*[/$][a-zA-Z][\w:.-]*\s+/.exec(text)?.[0] || '';
 }
 
 // True for a message in which nobody wrote anything.

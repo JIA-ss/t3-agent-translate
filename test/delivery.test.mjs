@@ -417,9 +417,9 @@ test('public narration is isolated from adjacent unmarked reasoning, tools, and 
   assert.doesNotMatch(JSON.stringify(a.calls), /private|do not send/);
   event.message.content[1].thinking = 'Check Bearer ' + 'x'.repeat(26);
   const fallback = await a.rewriteOutput(structuredClone(event));
-  assert.deepEqual(fallback.message.content[1], { type: 'text', text: event.message.content[1].thinking });
+  assert.deepEqual(fallback.message.content[1], { type: 'text', text: '检查中。' });
   assert.equal(a.calls.length, 2);
-  assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx/);
+  assert.match(JSON.stringify(a.calls), /Bearer xxxxxxxx/);
   a.close();
 });
 
@@ -476,11 +476,8 @@ test('a Chinese task title is dropped without losing the report or a T3 pointer'
 
 test('a report that cannot be translated becomes a task_status pointer and the session continues', async () => {
   const cases = [
-    ['见 `中文标识` 的结果', '未翻译', 1],
-    ['密钥 sk-' + 'x'.repeat(24), '未翻译', 1],
+    ['见 `中文标识` 的结果', '', 1],
     ['长'.repeat(400001), undefined, 0],
-    ['暂不修改文件', '未翻译', 1],
-    [unavailable + '\n暂不修改文件', '未翻译', 1],
   ];
   for (const [body, candidate, calls] of cases) {
     const a = fixture('claude', { candidate });
@@ -493,7 +490,7 @@ test('a report that cannot be translated becomes a task_status pointer and the s
 });
 
 test('one envelope with several reports isolates the report that fails', async () => {
-  const a = fixture('claude', { translate: (q) => q === '开始\n\n开始' ? 'Start\n\nStart' : '未翻译' });
+  const a = fixture('claude', { translate: (q) => q === '开始\n\n开始' ? 'Start\n\nStart' : '' });
   const text = [
     heading('completed', '"A" ') + ':\n开始\n\n开始',
     heading('failed', '"B" ') + ':\n缺少 `中文`',

@@ -1,5 +1,5 @@
+import { openFence } from './stream.mjs';
 import { evidence } from './envelope.mjs';
-import { fences } from './protect.mjs';
 
 // A T3 message can start with a note about who sent it. That is T3's own
 // statement, so it stays exactly as written. A note with a Chinese title is
@@ -86,25 +86,30 @@ const records = new RegExp(
   'g'
 );
 
+export async function translateSection(value, translate) {
+  const core = value.trim();
+  if (!core) return value;
+  const translated = await translate(core);
+  return value.replace(core, () => translated);
+}
+
 export async function translatePrompt(text, translate) {
-  async function prose(value) {
-    const core = value.trim();
-    if (!core) return value;
-    const start = value.indexOf(core);
-    return value.slice(0, start) + (await translate(core)) + value.slice(start + core.length);
-  }
+  const prose = (value) => translateSection(value, translate);
   let out = '';
   let start = 0;
-  // The same words inside a code block or a piece of evidence mean nothing.
-  const held = [...evidence(text), ...fences(text)].sort((a, b) => a.start - b.start);
-  let next = 0;
-  let end = 0;
+  // Only T3's own envelopes delimit records. Preserve the original bytes
+  // of an ordinary prompt, including indentation and trailing whitespace.
+  if (!text.includes('User message:') && !text.includes('[T3 Code:')) return text.trim() ? translate(text) : text;
+  const held = evidence(text);
+  let next = 0, end = 0, scanned = 0, open;
   for (const match of text.matchAll(records)) {
     while (held[next]?.start <= match.index) end = Math.max(end, held[next++].end);
     // A note with a Chinese title is translated like any other text.
-    if (match.index < end || /\p{Script=Han}/u.test(match[0])) continue;
+    open = openFence(text.slice(scanned, match.index), open);
+    scanned = match.index;
+    if (match.index < end || open || /\p{Script=Han}/u.test(match[0])) continue;
     out += (await prose(text.slice(start, match.index))) + match[0];
     start = match.index + match[0].length;
   }
-  return out + (await prose(text.slice(start)));
+  return start ? out + (await prose(text.slice(start))) : translate(text);
 }

@@ -15,13 +15,7 @@ function model(answer, config = local) {
   });
 }
 
-test('masking is reversible and local code blocks stay hidden', () => {
-  const input = '检查 `main()` 与 https://example.org/a?b=1\n```js\nconst x=42\n```';
-  const { masked, restore, show } = protect(input);
-  assert.doesNotMatch(masked, /main|example|const/);
-  assert.equal(restore(masked), input);
-  assert.doesNotMatch(show(masked), /const/);
-});
+
 test('translations restore reordered literals by identity without requiring every literal', async () => {
   const input = 'Remove the `auto-save` rule from `settings.md`.';
   const swap = (s) => {
@@ -68,8 +62,8 @@ test('chat literals go directly to the translator, no tools or previous history'
   assert.equal(await translate('Check `x`', 'out'), '检查 `x`');
   assert.equal(count, 2);
 });
-test('rejects malformed, untranslated, or truncated input but accepts missing inline code', async () => {
-  for (const answer of ['', '请检查', 'Inspect⟦unknown⟧', 'Inspect\u0000now']) {
+test('rejects malformed or truncated input but accepts missing inline code', async () => {
+  for (const answer of ['', 'Inspect\u0000now']) {
     await assert.rejects(model(() => answer)('请检查 `value`', 'in'));
   }
   assert.equal(await model(() => 'Inspect')('请检查 `value`', 'in'), 'Inspect');
@@ -91,42 +85,55 @@ test('no guessing a cloud default or plaintext remote endpoint', () => {
   }
   assert.throws(() => translatorSettings({ ...local, modelLanguage: 'invalid' }, ''));
 });
-test('only credentials, media and reserved delimiters stay hidden during translation', async () => {
-  const values = [
-    '`中文标识`',
-    'data:image/png;base64,synthetic-only',
-    '⟦existing_0⟧',
-    '⟦',
-    '⟧',
-    '--dry-run',
-    'abc1234',
-    'example@test.invalid',
-    '<system-reminder>',
-    '/tmp/私有/test',
-    'Bearer ' + 'a'.repeat(36),
-    'sk-' + 'b'.repeat(32),
-    'password="one two three"',
-    'https://example.org/?token=abc',
+test('keys, literal brackets and multiline markup reach the service verbatim in both directions', async () => {
+  const key = 'sk-fake-for-tests-only-0123456789';
+  const body = [
+    key, 'Bearer ' + key, 'password="fake test only"', '⟦existing_0⟧ ⟦ ⟧',
+    '[Terminal: test; ref=demo] [assistant-quote-1]', ':::question_for_user', ':::',
+    '```js\nconst value = "' + key + '";\n\nrun()\n```', '    code()',
+    '<pre>one\ntwo</pre>', '<code>inline</code>', '$$x\n+ y$$', '<!-- a\nb -->',
     '-----BEGIN PRIVATE KEY-----\nsynthetic-only\n-----END PRIVATE KEY-----',
-  ];
-  let count = 0;
-  const t = model((q, req) => {
-    count++;
-    const v = values[count - 1];
-    if (!v) assert.equal(q, '检查');
-    else if (/^(?:data:|[⟦⟧]|Bearer|sk-|password|-----)/.test(v)) assert.match(q, /^检查 ⟦[0-9a-f]+_0⟧$/);
-    else assert.equal(q, '检查 ' + v);
-    assert.doesNotMatch(JSON.stringify(req), /Bearer|a{20}|b{20}|one two three|synthetic-only|const x/);
-    return q.replace('检查', 'Check');
-  });
-  for (const v of values) assert.equal(await t('检查 ' + v, 'in'), 'Check ' + v);
-  assert.equal(count, values.length);
-  const fence = '\n```js\nconst x = 1';
-  assert.equal(await t('检查' + fence, 'in'), 'Check' + fence);
-  assert.equal(await t(fence, 'in'), fence);
-  assert.equal(count, values.length + 1);
-  t.close();
+  ].join('\n\n');
+  for (const [dir, from, to] of [['in', '检查', 'Check'], ['out', 'Check', '检查']]) {
+    const calls = [];
+    const source = from + '\n' + body + '\n' + from;
+    const t = model((s) => (calls.push(s), s.replaceAll(from, to)));
+    assert.equal(await t(source, dir), source.replaceAll(from, to));
+    assert.deepEqual(calls, [source]);
+    assert.equal(await model(() => to)(from + ' ' + key, dir), to);
+  }
 });
+
+test('embedded data URIs alone stay local, including inside code', async () => {
+  const uri = 'data:image/png;base64,ZmFrZQ==';
+  const source = '检查 ' + uri + '\n```\n' + uri + '\n```';
+  const calls = [];
+  const t = model((s) => (calls.push(s), s.replace('检查', 'Check')));
+  assert.equal(await t(source, 'in'), source.replace('检查', 'Check'));
+  assert.equal(await t(uri, 'in'), uri);
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(calls[0], /data:|ZmFrZQ/);
+});
+
+test('a long fence with media splits by size without sending its data or changing the code', async () => {
+  const uri = 'data:image/png;base64,ZmFrZQ==';
+  const source = 'Check\n```js\n' + 'x'.repeat(4994) + uri + '\n```\nEnd';
+  const calls = [];
+  const t = model((s) => (calls.push(s), s.replace('Check', '检查').replace('End', '结束')));
+  assert.equal(await t(source, 'out'), source.replace('Check', '检查').replace('End', '结束'));
+  assert.ok(calls.length > 1 && calls.every((s) => s.length <= 5000));
+  assert.doesNotMatch(calls.join(''), /data:|ZmFrZQ/);
+});
+
+test('display repairs leave returned code untouched, including edits by the translator', async () => {
+  const content = '＊＊注意：＊＊正文 $5，按 6.7/$计算 ｜';
+  for (const code of ['`' + content + '`', '```js\n' + content + '\n```', '    ' + content, '<pre>' + content + '</pre>']) {
+    const answer = '＊＊注意：＊＊正文\n\n' + code;
+    const source = '**Note:** Body\n\n' + code.replace(content, 'original');
+    assert.equal(await model(() => answer)(source, 'out'), '**注意**：正文\n\n' + code);
+  }
+});
+
 test('translation failures are never cached and simultaneous duplicates coalesce', async () => {
   let calls = 0;
   const t = model(() => {
@@ -200,10 +207,10 @@ test('measurements may move relative to literal keys across prose, lines and tab
     const calls = [];
     const t = model((s) => {
       calls.push(s);
-      return literal.includes('\n') ? target.split('\n')[0] : target.replace('KEY', literal);
+      return target.replace('KEY', literal);
     });
     assert.equal(await t(source, 'out'), target.replace('KEY', literal));
-    assert.deepEqual(calls, [literal.includes('\n') ? source.split('\n')[0] : source]);
+    assert.deepEqual(calls, [source]);
   }
 });
 
@@ -247,24 +254,24 @@ test('the deadline grows with message length and stays bounded', async (t) => {
   const translate = model((s) => s.replaceAll('word', '文字').replace('Hello there.', '您好。'));
   await translate('Hello there.', 'out');
   await translate('word '.repeat(1600), 'out');
-  assert.deepEqual(deadlines, [12048, 27996, 27996]);
+  assert.deepEqual(deadlines, [12048, 32000, 23996]);
   const slow = model((s) => s.replaceAll('word', '文字'), { ...local, timeoutMs: 59000 });
   await slow('word '.repeat(6000), 'out');
   assert.ok(deadlines.slice(3).length > 1);
   assert.ok(deadlines.slice(3).every((ms) => ms === 60000));
 });
 
-test('reordered input and echo bind visible Chinese paths and hidden tokens', async () => {
+test('reordered input and echo bind Chinese paths and verbatim tokens', async () => {
   let calls = 0;
   const token = 'sk-' + 'x'.repeat(30);
   const path = '/tmp/测试文件';
   const t = model(
     (s, req) => {
       calls++;
-      assert.doesNotMatch(JSON.stringify(req), /xxxxxxxx/);
+      assert.match(JSON.stringify(req), /xxxxxxxx/);
       assert.match(JSON.stringify(req), /测试文件/);
       if (s.endsWith('继续')) return 'Continue.';
-      const [value] = keysOf(s);
+      const value = token;
       return 'Find ' + value + ' in ' + path;
     },
     { ...local, context: true }
@@ -276,22 +283,6 @@ test('reordered input and echo bind visible Chinese paths and hidden tokens', as
   await t('继续', 'in', { sessionId: 'a' });
   assert.equal(calls, 2);
   t.close();
-});
-test('lost, duplicate and unknown credential placeholders fail closed without a retry', async () => {
-  const token = 'sk-' + 'x'.repeat(32);
-  for (const dir of ['in', 'out']) {
-    for (const corrupt of [(key) => '', (key) => key + key, (key) => key + '⟦unknown⟧', (key) => key.slice(1)]) {
-      const calls = [];
-      const t = model((s) => {
-        calls.push(s);
-        return (dir === 'in' ? 'Check ' : '检查 ') + corrupt(keysOf(s)[0]);
-      });
-      await assert.rejects(t((dir === 'in' ? '检查 ' : 'Check ') + token, dir), /placeholder/);
-      assert.equal(calls.length, 1);
-      assert.doesNotMatch(calls[0], /xxxx/);
-      t.close();
-    }
-  }
 });
 
 test('transient faults retry after 300 ms and suppress extra attempts for 20 seconds', async (t) => {
@@ -342,20 +333,16 @@ test('a successful retry delivers once and permanent backend errors never retry'
   }
 });
 
-test('service refusals split the batch without putting the translator in outage mode', async () => {
+test('service refusals return the failure without rephrasing or splitting the request', async () => {
   for (const status of [400, 413, 422]) {
     const calls = [];
-    const translate = model((s) => {
-      calls.push(s);
-      if (s.includes('\n')) return new Response(null, { status });
-      return s === '运行' ? 'Run' : 'Inspect';
-    });
-    assert.equal(await translate('检查\n\n运行', 'in'), 'Inspect\n\nRun');
-    assert.deepEqual(calls, ['检查\n\n运行', '检查', '运行']);
+    const translate = model((s) => (calls.push(s), new Response(null, { status })));
+    await assert.rejects(translate('检查\n\n运行', 'in'), /refused/);
+    assert.deepEqual(calls, ['检查\n\n运行']);
   }
 });
 
-test('conversation and standalone requests use the same rules, including isolated retries', async () => {
+test('conversation and standalone requests use the same rules', async () => {
   const messages = [];
   const translate = model((s, req) => {
     messages.push(req.messages);
@@ -366,17 +353,14 @@ test('conversation and standalone requests use the same rules, including isolate
     { role: 'system', content: conversational },
     { role: 'user', content: finalRequest('English', '检查') },
   ]);
-  assert.deepEqual(messages[1], [
-    { role: 'system', content: standalone('English') },
-    { role: 'user', content: '检查' },
-  ]);
+  assert.equal(messages.length, 1);
   const rules = conversational.slice(conversational.indexOf('Rules:'));
   assert.match(rules, /Copy code, commands, file paths, links/);
   assert.ok(standalone('English').endsWith(rules));
   assert.ok(standalone('Simplified Chinese').endsWith(rules));
 });
 
-test('only untranslated paragraphs are batched, with original gaps, order and four workers', async () => {
+test('long input splits only by size, preserving every byte with four standalone workers', async () => {
   const requests = [];
   let active = 0, peak = 0;
   const translate = model(async (s) => {
@@ -386,11 +370,10 @@ test('only untranslated paragraphs are batched, with original gaps, order and fo
     active--;
     return s.replaceAll('检查', 'Inspect');
   });
-  const text = Array.from({ length: 99 }, (_, i) => ' 检查 ' + i + ' \r\n\r\nAlready done.').join('\n \n');
+  const text = Array.from({ length: 999 }, (_, i) => ' 检查 ' + i + ' \r\n\r\nAlready done.').join('\n \n');
   assert.equal(await translate(text, 'in'), text.replaceAll('检查', 'Inspect'));
   assert.equal(peak, 4);
-  assert.deepEqual(requests.map((s) => s.split('\n\n').length), [24, 24, 24, 24, 3]);
-  assert.doesNotMatch(requests.join(''), /Already/);
+  assert.equal(requests.join(''), text);
   requests.length = 0;
   const long = '查'.repeat(400000);
   const bulk = model((s) => {
@@ -411,7 +394,7 @@ test('a batch stays within 5000 characters including paragraph separators', asyn
     return s.replace(/[查看]/g, 'x');
   });
   assert.equal(await translate(source, 'in'), source.replace(/[查看]/g, 'x'));
-  assert.deepEqual(calls, [2500, 2500]);
+  assert.deepEqual(calls, [2502, 2500]);
 });
 
 test('reflowed paragraphs and short lines both pass through once', async () => {
@@ -447,22 +430,15 @@ test('signatures, commands, quoted UI text and names do not trigger a retry', as
   }
 });
 
-test('source language gets one standalone retry and only replies can keep untranslated prose', async () => {
-  for (const [dir, source, translation] of [['out', 'This sentence stayed in English.', '这是译文。'], ['in', '请检查', 'Check']]) {
-    for (const retry of [source, translation, '', '⟦unknown⟧']) {
-      const calls = [];
-      const t = model((s, req) => (calls.push(req.messages), calls.length === 1 ? source : retry), { ...local, context: true });
-      const result = t(source, dir, { sessionId: 's' });
-      if (retry === translation) assert.equal(await result, translation);
-      else if (dir === 'out') assert.equal(await result, source);
-      else await assert.rejects(result);
-      assert.equal(calls.length, 2);
-      assert.deepEqual(calls[1], [
-        { role: 'system', content: standalone(dir === 'in' ? 'English' : 'Simplified Chinese') },
-        { role: 'user', content: source },
-      ]);
-      t.close();
-    }
+test('the first answer is final even in the source language, with no input repairs', async () => {
+  for (const [dir, source, answer] of [
+    ['out', 'This sentence stayed in English.', 'This sentence stayed in English.'],
+    ['in', '  **请检查**\r\n\r\n1. 原文  ', '  ＊＊原文：＊＊仍然如此\r\n\r\n３． 测试  '],
+    ['in', '看看这里', '看看这里'],
+  ]) {
+    const calls = [];
+    assert.equal(await model((s) => (calls.push(s), answer))(source, dir), answer);
+    assert.deepEqual(calls, [source]);
   }
 });
 
@@ -483,25 +459,17 @@ test('layout, length, numbers and inline code do not cause additional calls in e
   }
 });
 
-test('merged or expanded adjacent prose stays together, but code and fields require separate bindings', async () => {
+test('merged or expanded adjacent prose stays together, but distinct fields require separate bindings', async () => {
   for (const answer of ['开始结束', '开始\n\n中间\n\n结束']) {
     const calls = [];
     const t = model((s) => (calls.push(s), answer));
     assert.equal(await t('Start\n\nEnd', 'out'), answer);
     assert.deepEqual(calls, ['Start\n\nEnd']);
   }
-  for (const block of ['```js\nprivate()\n```', '\n    private()', null]) {
-    const calls = [];
-    const t = model((s) => {
-      calls.push(s);
-      return { Start: '开始', End: '结束' }[s] ?? '开始结束';
-    });
-    if (block)
-      assert.equal(await t('Start\n' + block + '\nEnd', 'out'), '开始\n' + block + '\n结束');
-    else
-      assert.deepEqual(await t.fields([{ text: 'Start' }, { text: 'End' }], 'out'), ['开始', '结束']);
-    assert.deepEqual(calls, ['Start\n\nEnd', 'Start', 'End']);
-  }
+  const calls = [];
+  const t = model((s) => (calls.push(s), { Start: '开始', End: '结束' }[s] ?? '开始结束'));
+  assert.deepEqual(await t.fields([{ text: 'Start' }, { text: 'End' }], 'out'), ['开始', '结束']);
+  assert.deepEqual(calls, ['Start\n\nEnd', 'Start', 'End']);
 });
 
 test('commands, skills, alert markers, quote references and Insight headings retain exact spelling', async () => {
@@ -516,7 +484,8 @@ test('commands, skills, alert markers, quote references and Insight headings ret
   }
   const text = '> [!NOTE]\n> Check\n\n[!WARNING] Check\n\n★ Insight ────\nCheck';
   assert.equal(await translate(text, 'out'), text.replaceAll('Check', '检查'));
-  assert.doesNotMatch(calls.join(''), /review:branch|skill-name|assistant-quote/);
+  assert.doesNotMatch(calls.join(''), /review:branch|skill-name/);
+  assert.match(calls.join(''), /assistant-quote/);
   assert.match(calls.join(''), /NOTE[\s\S]*WARNING[\s\S]*Insight/);
 });
 
@@ -663,12 +632,6 @@ test('inbound prose defaults to translation, including mixed scripts and a Russi
   assert.equal(await translate('Проверь расход токенов' + usage, 'in'), 'Check token usage' + usage);
   assert.equal(requests.at(-1), 'Проверь расход токенов' + usage);
   assert.equal(await translate('npm test', 'in'), 'npm test');
-  let attempts = 0;
-  const retry = model((s) => ++attempts === 1 ? s : 'Please check the file');
-  assert.equal(await retry('Por favor revisa el archivo', 'in'), 'Please check the file');
-  assert.equal(attempts, 2);
-  for (const source of ['Не меняй файлы', '変更しないで', '그대로 두세요', 'لا تعدل الملفات'])
-    await assert.rejects(model((s) => s)(source, 'in'), /untranslated/);
 });
 
 test('clear English bypasses only an English target, other targets receive Latin prose too', async () => {
@@ -688,10 +651,9 @@ test('clear English bypasses only an English target, other targets receive Latin
 test('Japanese, Korean and Russian replies need Chinese, quoted names can stay', async () => {
   for (const source of ['変更を確認しました。', '작업 완료', 'Готово.', '检查結果を見てください。']) {
     let calls = 0;
-    const t = model((s) => ++calls === 1 ? s : '检查完成。');
+    const t = model(() => (calls++, '检查完成。'));
     assert.equal(await t(source, 'out'), '检查完成。');
-    assert.equal(calls, 2);
-    assert.equal(await model((s) => s)(source, 'out'), source);
+    assert.equal(calls, 1);
   }
   const text = '这里的“さくら”是人名。';
   assert.equal(await model(() => '意外翻译')(text, 'out'), text);
@@ -709,24 +671,16 @@ test('direct literals survive overlap, repetition, word boundaries and extra occ
     'xsrc/a.ts src/a.tsx ' + first + ' ' + second + ' src/a.ts');
 });
 
-test('foreign and incomplete placeholder tokens are never displayed', async () => {
-  for (const bad of ['检查 src/a.ts ⟦unknown⟧ 123', '检查 src/a.ts ⟧ 123']) {
-    let calls = 0;
-    const t = model(() => (calls++, bad));
-    await assert.rejects(t('Check src/a.ts 123', 'out'), /placeholder/);
-    assert.equal(calls, 1);
-  }
-});
 
-test('code next to prose is isolated and never sent', async () => {
+test('a fence and surrounding prose travel in one request', async () => {
   for (const block of ['```js\nrun()\n```', '~~~sh\necho hello\n~~~', '\n    run()\n    next()']) {
     const calls = [];
     const t = model((s) => (calls.push(s), s.replace('Start', '开始').replace('End', '结束')));
     assert.equal(await t('Start\n' + block + '\nEnd', 'out'), '开始\n' + block + '\n结束');
-    assert.deepEqual(calls, ['Start\n\nEnd']);
+    assert.deepEqual(calls, ['Start\n' + block + '\nEnd']);
     assert.equal(await t(block + '\nEnd', 'out'), block + '\n结束');
     assert.equal(await t('Start\n' + block + '  ', 'out'), '开始\n' + block + '  ');
-    assert.deepEqual(calls.slice(1), ['End', 'Start']);
+    assert.deepEqual(calls.slice(1), [block + '\nEnd', 'Start\n' + block + '  ']);
   }
 });
 
@@ -737,17 +691,17 @@ test('foreign letters in Chinese text do not make it foreign', async () => {
   assert.equal(await t('屏幕会依次显示 あ、한、Я。', 'out'), '屏幕会依次显示 あ、한、Я。');
   assert.equal(calls, 1);
 });
-test('a long English message passes as it is, except for a part in another language', async () => {
+test('a long English message passes unchanged and a mixed message is submitted whole', async () => {
   const brief =
     '## Rules\n\n- Match existing style\n\nRead the plan first, then fix the parser and run all of the tests before you report. Do not push, and do not change the settings of the service.';
   const calls = [];
-  const t = model((s) => (calls.push(s), 'Fix this please'));
+  const t = model((s) => (calls.push(s), brief + '\n\nFix this please'));
   assert.equal(await t(brief, 'in'), brief);
   assert.equal(await t('User declined tool execution.', 'in'), 'User declined tool execution.');
   assert.deepEqual(calls, []);
   for (const own of ['arregla esto por favor', '帮我修好它', 'Исправь это']) {
     assert.equal(await t(brief + '\n\n' + own, 'in'), brief + '\n\nFix this please');
-    assert.equal(calls.pop(), own);
+    assert.equal(calls.pop(), brief + '\n\n' + own);
   }
 });
 test('indented prose in another script is translated', async () => {
@@ -770,25 +724,16 @@ test('400,000-character reply with repeated literal prefixes finishes in bounded
   assert.ok(guard.hide(guard.masked, large) === guard.masked);
 });
 
-test('single newlines still locate code blocks and labels without a second request', async () => {
+test('single newlines can separate labels in one answer', async () => {
   const calls = [];
   const t = model((s) => (calls.push(s), '开始\n结束'));
-  const block = '```sh\nprivate_command\n```';
-  assert.equal(await t('Start\n' + block + '\nEnd', 'out'), '开始\n' + block + '\n结束');
   assert.deepEqual(await t.fields([{ text: 'Start' }, { text: 'End' }], 'out'), ['开始', '结束']);
-  assert.deepEqual(calls, ['Start\n\nEnd', 'Start\n\nEnd']);
+  assert.deepEqual(calls, ['Start\n\nEnd']);
 });
 
-test('input fields cannot trigger another round after their standalone language retry', async () => {
+test('a leading indented code block joins the translation request', async () => {
   const calls = [];
-  const t = model((s) => (calls.push(s), s.replace('开始', 'Start')));
-  await assert.rejects(t.fields([{ text: '开始', own: true }, { text: '结束', own: true }], 'in'), /untranslated/);
-  assert.deepEqual(calls, ['开始\n\n结束', '结束']);
-});
-
-test('a leading indented code block never joins the translation request', async () => {
-  const calls = [];
-  const t = model((s) => (calls.push(s), '已完成'));
+  const t = model((s) => (calls.push(s), s.replace('Done', '已完成')));
   assert.equal(await t('    private_command\n\nDone', 'out'), '    private_command\n\n已完成');
-  assert.deepEqual(calls, ['Done']);
+  assert.deepEqual(calls, ['    private_command\n\nDone']);
 });

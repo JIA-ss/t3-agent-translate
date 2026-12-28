@@ -2,11 +2,12 @@ import { suggest } from './suggestions.mjs';
 import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
-import { protect, hasCredential, PartialDisplayError } from './protect.mjs';
+import { protect, separateMedia, media, PartialDisplayError } from './protect.mjs';
 import { commandPrefix, splitEnvelope } from './envelope.mjs';
+import { translateSection } from './delegated.mjs';
 import { splitCitations } from './citations.mjs';
 import { standalone, finalRequest } from './rules.mjs';
-import { splitUnits, needsTranslation, englishMessage, untranslated, pool } from './units.mjs';
+import { splitUnits, needsTranslation, pool } from './units.mjs';
 import { languages } from './config.mjs';
 
 // The service answered, but this answer cannot be used. Another request may be.
@@ -25,16 +26,10 @@ const accountFaults = { 401: 'access', 402: 'balance', 403: 'access' };
 
 export const failureText = '【译文暂不可用，请稍后重试】';
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// One batch stays small enough to finish quickly. Batches run in parallel.
-const batchChars = 5000;
-const batchUnits = 24;
-const secrets =
-  /(?:\bBearer\s+\S{8,}|\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|-----BEGIN [^-]*PRIVATE KEY-----|\b(?:api[_-]?key|access[_-]?token|password|secret)\b\s*[:=]\s*["']?[^\s"']{5,})/iu;
-
 async function readReply(response, observe) {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
-    // The service refuses this text, not this account. Smaller parts may pass.
+    // These refusals apply to the request, not the translation account.
     if ([400, 413, 422].includes(response.status)) throw new BadAnswer('refused by service');
     const error = new TranslationUnavailable(accountFaults[response.status]);
     error.permanent = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status);
@@ -78,7 +73,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   const draftFor = (id) => (running.has(id) ? undefined : activePrompts.get(id));
   const follow =
     settings.context?.compaction === 'follow'
-      ? createCompaction({ history, settings, request, secrets })
+      ? createCompaction({ history, settings, request })
       : null;
   // A short network fault must not cost the user a message. During an outage
   // the extra attempt stops, so replies are not delayed twice each time.
@@ -122,7 +117,6 @@ export function makeTranslator(settings, fetchImpl = fetch) {
             ? Math.min(timeoutMs, 5000)
             : Math.min(60000, timeoutMs + messages.at(-1).content.length * 4)
       );
-      if (kind === 'summary' && secrets.test(content)) throw Error('invalid summary');
       ok = true;
       return content;
     } finally {
@@ -160,121 +154,30 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(result)) throw new BadAnswer('unsafe translation');
     return result;
   }
-  // Translate masked text unit by unit. Returns the masked translation of every
-  // unit, or null for units without a usable one.
-  async function translateUnits(units, { inbound, lang, context, guard, signal, needed, streaming, fields }) {
-    const kind = inbound ? 'input' : 'output';
-    const pending = [...units.keys()].filter((i) => needed(units[i].core));
-    const done = units.map((unit) => unit.core);
-    for (const i of pending) done[i] = null;
-    let outage, reason;
-    const alone = (source) => [
-      { role: 'system', content: standalone(lang) },
-      { role: 'user', content: source },
-    ];
-    const direct = units.map((unit) => guard.show(unit.core));
-    // Keep raw answers for the next request. Only the local copy gets T3
-    // formatting and bindings for the literals that actually came back.
-    async function accept(i, core, answer) {
-      const read = (raw) => {
-        const value = guard.tidy(core, guard.hide(core, raw));
-        return { raw, value, language: untranslated(core, value, { inbound, modelLanguage }) };
-      };
-      try {
-        let best = read(answer);
-        if (best.language) {
-          try {
-            const retry = read(await request(alone(guard.show(core)), undefined, kind, signal));
-            if (!retry.language || best.language === 'blocked' ||
-                (!inbound && best.language === 'untranslated' && retry.language === 'partial')) best = retry;
-          } catch (error) {
-            if (best.language === 'blocked') throw error;
-          }
-          if (best.language === 'blocked') throw new BadAnswer('untranslated input');
-        }
-        done[i] = best.value;
-        return best.raw;
-      } catch (error) {
-        if (error instanceof TranslationUnavailable) outage = error;
-        else reason = error.message;
-      }
-    }
-    const batches = [];
-    let size = Infinity;
-    for (const i of pending) {
-      if (size + direct[i].length > batchChars || batches.at(-1).length >= batchUnits) {
-        batches.push([]);
-        size = 0;
-      }
-      batches.at(-1).push(i);
-      size += direct[i].length + 2;
-    }
-    const exchanges = [];
-    const workers = streaming || batches.length === 1 ? 4 : 1;
-    const earlier = [];
-    await pool(batches, streaming ? 1 : 4, async (batch, index) => {
+  // Store the exact exchanges, before any display repairs. With context each
+  // part extends the last answer. Independent requests can run in parallel.
+  async function translateUnits(source, lang, history, inbound, signal) {
+    const units = splitUnits(source);
+    const sent = [];
+    const messages = history || [{ role: 'system', content: standalone(lang) }];
+    let failure;
+    await pool(units, history ? 1 : 4, async (part, i) => {
+      if (!part.trim()) return;
       signal?.throwIfAborted();
-      const source = batch.map((i) => direct[i]).join('\n\n');
-      const messages = context ? context(source, earlier) : alone(source);
-      let answer;
+      const user = { role: 'user', content: history ? finalRequest(lang, part) : part };
       try {
-        answer = await request(messages, undefined, kind, signal);
+        const answer = await request([...messages, user], undefined, inbound ? 'input' : 'output', signal);
+        sent[i] = [part, answer];
+        if (history) messages.push(user, { role: 'assistant', content: answer });
       } catch (error) {
-        if (error instanceof TranslationUnavailable) {
-          outage = error;
-          return;
-        }
-        reason = error.message;
-        if (batch.length === 1 || reason !== 'refused by service') return;
-      }
-      // Retain the exact separators, even CRLF and spaces, in the prefix.
-      const adjacent = !fields && batch.at(-1) - batch[0] + 1 === batch.length;
-      let parts = batch.length === 1 ? [answer] : answer?.split(/(\r?\n[ \t]*(?:\r?\n[ \t]*)+)/);
-      // Single-line labels or paragraphs separated by local code can also
-      // be aligned when the translator left one newline between each.
-      if (batch.length > 1 && answer && !adjacent && parts.length === 1 && batch.every((i) => !direct[i].includes('\n')))
-        parts = answer.split(/(\r?\n)/);
-      if (parts?.length === batch.length * 2 - 1 && parts[0].trim() && parts.at(-1).trim()) {
-        await pool(batch, workers, async (i, n) => {
-          parts[n * 2] = await accept(i, units[i].core, parts[n * 2]);
-        });
-        exchanges[index] = [[source, parts.join('')]];
-      } else if (answer && adjacent) {
-        // Adjacent prose can be shown as a single translation. Keep only
-        // the whitespace outside it, without guessing new break positions.
-        const first = batch[0];
-        const core = batch.map((i) => units[i].core).join('\n\n');
-        const raw = await accept(first, core, answer);
-        if (raw === undefined) return;
-        units[first].after = units[batch.at(-1)].after;
-        for (const i of batch.slice(1)) {
-          units[i].before = units[i].after = '';
-          done[i] = '';
-        }
-        exchanges[index] = [[source, raw]];
-      } else {
-        // A local block, untranslated paragraph or form field needs an
-        // unambiguous boundary. Request each unit separately just once.
-        const singles = [];
-        exchanges[index] = singles;
-        await pool(batch, workers, async (i, n) => {
-          try {
-            const raw = await request(alone(direct[i]), undefined, kind, signal);
-            singles[n] = [direct[i], await accept(i, units[i].core, raw)];
-          } catch (error) {
-            if (error instanceof TranslationUnavailable) outage = error;
-            else reason = error.message;
-          }
-        });
-      }
-      if (streaming && batch.every((i) => done[i] !== null)) {
-        for (const [source, raw] of exchanges[index]) {
-          if (!hasCredential(raw))
-            earlier.push({ role: 'user', content: finalRequest(lang, source) }, { role: 'assistant', content: raw });
-        }
+        if (inbound) throw error;
+        failure ??= error;
       }
     });
-    return { done, outage, reason, attempted: pending.length, sent: exchanges.flat() };
+    signal?.throwIfAborted();
+    if (failure && !sent.length) throw failure;
+    const target = units.map((part, i) => sent[i]?.[1] ?? part).join('');
+    return { target, sent: sent.filter(Boolean), failure };
   }
 
   async function run(text, dir, tx, meta = {}) {
@@ -290,127 +193,82 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       const rest = await run(text.slice(command.length), dir, tx, meta);
       return command + rest;
     }
+    // Whitespace delimiting a T3 envelope belongs to its structure.
+    const gap = (part) => translateSection(part, (core) => run(core, dir, tx, meta));
     const envelope = typed ? splitEnvelope(text) : null;
-    if (envelope) return envelope((part) => run(part, dir, tx, meta), (slots) => translateFields(slots, dir, meta, tx));
+    if (envelope) return envelope(gap, (slots) => translateFields(slots, dir, meta, tx));
     const cited = inbound ? splitCitations(text) : null;
     if (cited) {
-      const head = await run(cited.head, dir, tx, meta);
+      const head = await gap(cited.head);
       const values = await translateFields(cited.slots, dir, meta, tx);
-      return head + cited.render(values) + (await run(cited.tail, dir, tx, meta));
+      return head + cited.render(values) + (await gap(cited.tail));
     }
-    const guard = protect(text);
-    const { masked, prose, show, restore, originals } = guard;
+    const { source: body, restore } = separateMedia(text);
+    const guard = protect(body);
+    const after = guard.masked.slice(guard.masked.trimEnd().length);
+    const source = inbound ? body : body.slice(0, body.length - after.length);
     const lang = inbound ? languages[modelLanguage] : 'Simplified Chinese';
-    const format = (value) =>
-      masked.slice(0, masked.length - masked.trimStart().length) + value + masked.slice(masked.trimEnd().length);
-    const hash = digest(dir + '\0' + text.trim());
-    // Version both directions so older readers never bind visible literals as keys.
-    const version = originals.length ? 'plain-v4:' : '';
-    const forward = version + hash;
+    const hash = digest(dir + '\0' + text);
+    const forward = 'text-v5:' + hash;
     const event = meta.eventId ? digest(String(meta.eventId)) : null;
-    if (tx && (meta.replay || event)) {
-      // Whole streamed replies live only in the archive. Rebind protected
-      // spans from this exact source instead of storing them a second time.
-      const displayKey = 'display-v1:' + hash;
+    const render = (answer) => {
+      if (inbound) return restore(answer);
+      const masked = guard.hide(guard.masked, answer);
+      const repaired = guard.tidy(guard.masked.trim(), masked);
+      const before = guard.masked.slice(0, guard.masked.length - guard.masked.trimStart().length);
+      return restore(guard.restore(before + repaired + after, { display }));
+    };
+    // Old records used positional bindings. Only replay the new format and
+    // treat ephemeral media bindings as misses.
+    if (tx && body === text && (meta.replay || event)) {
       const whole = !inbound && !meta.plain && tx.state.archive.findLast(
-        (p) => p.hash === displayKey && (event ? p.event === event : meta.replay)
+        (p) => p.hash === 'display-v2:' + hash && (event ? p.event === event : meta.replay)
       );
-      if (whole) {
-        try {
-          const parts = JSON.parse(whole.target);
-          return format(parts.map((part) => typeof part === 'number' ? originals[part].literal : part).join(''));
-        } catch {
-          // Ignore corrupt or incompatible local entries.
-        }
-      }
-      const reverseOf = (p) => p.reverse === 'plain-v4:' + hash || p.reverse === hash;
-      const exact = (p) => p.hash === forward || p.hash === 'keyed-v3:' + hash || reverseOf(p);
+      if (whole) return whole.target;
+      const exact = (p) => p.hash === forward || p.reverse === forward;
       const pairs = tx.state.archive.concat(tx.state.pairs);
       const match =
         pairs.findLast((p) => event && p.event === event && exact(p)) ??
-        (meta.replay ? pairs.findLast((p) => (!event && exact(p)) || reverseOf(p)) : undefined);
-      if (match) {
-        const reverse = reverseOf(match);
-        const reference = reverse ? match.target : match.source;
-        const template = reverse ? match.source : match.target;
-        try {
-          if (!match.hash.startsWith('keyed-v3:'))
-            return format(restore(guard.replay(reference, template), { display: !reverse && display }));
-          return format(restore(template, { reference, display: !reverse && display }));
-        } catch {
-          // A translated echo can tokenize differently on the way back.
-          // Treat it as a miss rather than guessing a new binding.
-        }
-      }
+        (meta.replay ? pairs.findLast((p) => (!event && exact(p)) || p.reverse === forward) : undefined);
+      if (match) return match.reverse === forward ? match.source : render(match.target);
     }
-    if (!/\p{L}/u.test(prose)) return text;
     const live = tx && !meta.replay;
-    const blocks = new Set(originals.filter((entry) => entry.block).map((entry) => entry.key));
-    const units = splitUnits(masked.trim(), undefined, blocks);
-    const inEnglish = inbound && englishMessage(prose);
-    const needed = (core) => needsTranslation(core, inbound, modelLanguage, inEnglish);
-    const bypass = !units.some((unit) => needed(unit.core));
-    // A reply can already be Chinese. What the user typed stays as it is.
-    const untranslated = () => (inbound || meta.user ? text : format(restore(masked.trim(), { reference: masked.trim(), display })));
-    if (bypass && !live) return untranslated();
+    // A code block can be the entire message. Standalone inline literals
+    // still need no translation.
+    const prose = /\p{L}/u.test(guard.prose) ? guard.prose : text.replace(media, '').replace(/(?<!`)`[^`\n]+`(?!`)/g, '');
+    const bypass = !needsTranslation(prose, inbound, modelLanguage);
     if (live && !tx.draft?.length) {
       if (follow) await follow.before(tx);
       else compact(tx.state, settings.context.maxChars);
     }
     const transcript = tx?.draft || tx?.state.pairs;
-    const source = show(masked.trim());
     const role = inbound ? 'user' : 'assistant';
-    // Already translated chat still provides useful context for later turns.
     if (bypass) {
-      transcript.push({ source, role, target: source, hash: forward, event, reverse: null });
-      if (!tx.draft) tx.dirty = true;
-      return untranslated();
+      if (live) {
+        transcript.push({ source, role, target: source, hash: forward, event, reverse: null });
+        if (!tx.draft) tx.dirty = true;
+      }
+      return inbound || meta.user ? text : restore(guard.restore(guard.masked, { display }));
     }
-    let context;
-    if (live) {
-      // Pending replies can refer to this input, but never expose an
-      // unacknowledged turn to another request or to durable storage.
-      const history = prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
-      context = (part, earlier) => [...history, ...earlier, { role: 'user', content: finalRequest(lang, part) }];
-    }
-    const { done, outage, reason, attempted, sent } = await translateUnits(units, {
-      inbound,
-      lang,
-      context,
-      guard,
-      fields: meta.fields,
-      streaming: !inbound && !!meta.signal,
-      signal: meta.signal,
-      needed,
-    });
-    meta.signal?.throwIfAborted();
-    const missing = done.filter((value) => value === null).length;
-    const join = (values) => units.map((unit, i) => unit.before + values[i] + unit.after).join('');
-    if (missing) {
-      if (outage && (inbound || missing === attempted)) throw outage;
-      if (inbound || missing === attempted) throw new Error(reason ?? 'incomplete translation');
-      const visible = join(done.map((value, i) => value ?? units[i].core));
-      throw new PartialDisplayError(format(restore(visible, { display })), outage?.reason);
-    }
-    const result = join(done);
-    const translated = restore(result);
-    // Do not retain credential-shaped text introduced by the translator.
-    if (tx && !hasCredential(result) && !sent.some(([, raw]) => hasCredential(raw))) {
-      const target = show(result);
+    const history = live && prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
+    const { target, sent, failure } = await translateUnits(source, lang, history, inbound, meta.signal);
+    const result = render(target);
+    if (failure) throw new PartialDisplayError(result, failure.reason);
+    if (tx) {
       const record = {
         source,
         role,
         target,
-        ...(sent.length === 1 && sent[0][0] === source && sent[0][1] === target ? {} : { sent }),
+        ...(sent.length === 1 && sent[0][0] === source ? {} : { sent }),
         hash: forward,
         event,
-        reverse: inbound ? version + digest('out\0' + translated) : null,
+        reverse: inbound && source === text ? 'text-v5:' + digest('out\0' + target) : null,
       };
       if (live) transcript.push(record);
       else rememberReplay(tx.state, [record]);
       if (!live || !tx.draft) tx.dirty = true;
     }
-    return inbound ? format(translated) : format(restore(result, { display }));
+    return result;
   }
   // Short separate texts, such as the options of a question, share a request.
   // Each result stays bound to its own field.
@@ -431,20 +289,18 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     });
     if (short.length > 1) {
       try {
-        const joined = await run(short.map((i) => slots[i].text.trim()).join('\n\n'), dir, tx, { ...meta, fields: true });
-        const parts = joined.split('\n\n');
+        const joined = await run(short.map((i) => slots[i].text.trim()).join('\n\n'), dir, tx, meta);
+        const parts = joined.split(/\r?\n(?:\r?\n)?/);
         if (parts.length === short.length) {
           short.forEach((i, n) => (values[i] = slots[i].text.replace(slots[i].text.trim(), () => parts[n])));
           short.length = 0;
         }
       } catch (error) {
-        // Only an ambiguous split needs individual requests. A failed
-        // language retry or missing credential must not start another round.
         if (short.some((i) => slots[i].own) || error instanceof TranslationUnavailable) throw error;
         short.length = 0;
       }
     }
-    await pool([...short, ...long], 4, one);
+    await pool([...short, ...long], tx ? 1 : 4, one);
     return values;
   }
   const translate = async (text, dir, meta = {}) => {
@@ -474,24 +330,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     translate.remember = (sessionId, eventId, source, display) =>
       history.use(sessionId, (tx) => {
         if (!tx || !source.trim()) return;
-        const hash = 'display-v1:' + digest('out\0' + source.trim());
+        if (source.search(media) >= 0 || display.search(media) >= 0) return;
+        const hash = 'display-v2:' + digest('out\0' + source);
         const event = eventId ? digest(String(eventId)) : null;
         if (tx.state.archive.some((p) => p.hash === hash && p.event === event)) return;
-        const parts = [];
-        let rest = display.trim();
-        // Hidden blocks stay local to the caller, including fenced code,
-        // credentials and embedded media. Save only their source positions.
-        for (const [i, entry] of protect(source).originals.entries()) {
-          if (!entry.hidden) continue;
-          const at = rest.indexOf(entry.literal);
-          if (at < 0) return;
-          parts.push(rest.slice(0, at), i);
-          rest = rest.slice(at + entry.literal.length);
-        }
-        parts.push(rest);
-        if (parts.some((part) => typeof part === 'string' && hasCredential(part))) return;
-        const target = JSON.stringify(parts);
-        rememberReplay(tx.state, [{ role: 'assistant', hash, event, source: '', target }]);
+        rememberReplay(tx.state, [{ role: 'assistant', hash, event, source: '', target: display }]);
         tx.dirty = true;
       }).catch(() => {});
   // Claude may assign its first session ID only after reading the first input.

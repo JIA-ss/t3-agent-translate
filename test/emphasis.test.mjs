@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { repairEmphasis } from '../src/emphasis.mjs';
 import { makeTranslator } from '../src/translate.mjs';
-import { PartialDisplayError } from '../src/protect.mjs';
 import { translatorSettings } from '../src/config.mjs';
 
 const check = (cases) => {
@@ -116,13 +115,4 @@ test('Chinese replies are repaired, but nothing the user typed or the agent rece
   assert.equal(await translate('**重点：**已经完成', 'out', { user: true, replay: true }), '**重点：**已经完成');
   assert.equal(requests.length, 0);
   assert.equal(await translate('**重点：**检查这个', 'in'), '**Focus:**check this');
-});
-test('an incomplete translation is repaired too', async () => {
-  const { translate } = fixture(() => '**注意：**正文内容\n\n丢失占位符');
-  const second = 'This line has a Bearer ' + 'x'.repeat(30);
-  await assert.rejects(translate('**Note:** body text\n\n' + second, 'out'), (error) => {
-    assert.ok(error instanceof PartialDisplayError);
-    assert.equal(error.display, '**注意**：正文内容\n\n' + second);
-    return true;
-  });
 });

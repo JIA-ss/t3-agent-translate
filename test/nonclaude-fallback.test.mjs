@@ -192,7 +192,7 @@ test('ACP streaming, concurrent failure, upsert, and non-string protocol content
       }
       if (!recovered && text === 'FAIL') throw new Error('sync boom');
       if (!recovered && text === 'NONSTR') return null;
-      if (!recovered && text === 'EMPTY') return '   ';
+      if (!recovered && text === '\tEMPTY') return '   ';
       return `ZH(${text})`;
     },
   });
@@ -339,7 +339,7 @@ test('groupChunks restores original text if wrapped adapter throws or returns no
   }
 });
 
-test('ACP code stays literal across forced size and tool drains without swallowing subsequent prose', async () => {
+test('ACP buffers an open fence across size and tool boundaries', async () => {
   const calls = [];
   const a = groupChunks(
     createAntigravity({
@@ -350,22 +350,23 @@ test('ACP code stays literal across forced size and tool drains without swallowi
     })
   );
   const open = '~~~~js\n' + 'x'.repeat(32000) + '\n';
-  assert.deepEqual(await a.output(acpChunk(open)), acpChunk(open));
+  assert.equal(await a.output(acpChunk(open)), null);
   assert.equal(await a.output(acpChunk('literal\n~~~\n')), null);
   const tool = {
     method: 'session/update',
     params: { sessionId: 's1', update: { sessionUpdate: 'tool_call' } },
   };
-  assert.deepEqual((await a.output(tool)).messages, [acpChunk('literal\n~~~\n'), tool]);
+  assert.deepEqual(await a.output(tool), tool);
   assert.deepEqual(
     await a.output(acpChunk('Other\n\n', { messageId: 'm2' })),
     acpChunk('ZH(Other)\n\n', { messageId: 'm2' })
   );
   const tail = 'More code\n~~~~\nAfter';
-  assert.equal(await a.output(acpChunk(tail)), null);
-  const batch = await a.output(tool);
-  assert.deepEqual(batch.messages, [acpChunk('More code\n~~~~\nZH(After)'), tool]);
-  assert.deepEqual(calls, ['Other', 'After']);
+  const rendered = await a.output(acpChunk(tail));
+  const barrier = await a.output(tool);
+  const all = open + 'literal\n~~~\n' + tail;
+  assert.deepEqual([rendered, barrier], [acpChunk('ZH(' + all + ')'), tool]);
+  assert.deepEqual(calls, ['Other', all]);
 });
 
 test('saved attachment paths, app context and captured windows stay out of both translators', async () => {

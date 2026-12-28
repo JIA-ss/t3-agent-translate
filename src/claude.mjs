@@ -392,9 +392,7 @@ export function createClaude({
         if (!end) return null;
         const part = block.buffer.slice(0, end);
         block.buffer = block.buffer.slice(end);
-        const result = piece?.code && part === text
-          ? { text, ok: true }
-          : await translateOutputSafe(part, sessionId, block.id + ':' + (block.received.length + part.length), piece);
+        const result = await translateOutputSafe(part, sessionId, block.id + ':' + (block.received.length + part.length), piece);
         if (piece?.signal.aborted) return null;
         block.received += part;
         if (!result.ok) block.failed = true;

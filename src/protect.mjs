@@ -3,30 +3,34 @@ import { randomBytes } from 'node:crypto';
 import { repairEmphasis } from './emphasis.mjs';
 import { separateLiterals } from './spacing.mjs';
 
-// Temporarily cover credential-shaped values with equal-length opaque spans.
-// This keeps offsets intact even inside a path, URL, code span or code fence.
-// Only the in-memory binding sees the original. Neither the translation
-// request nor the saved source/target pair contains it.
-const credentials =
-  /-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)|\bBearer[ \t]+[^\s"',，。；;\x60]+|\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|\b(?:api[_-]?key|access[_-]?token|password|secret)\b[ \t]*[:=][ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,，。；;\x60]+)/giu;
-
-export const hasCredential = (value) => value.search(credentials) >= 0;
+// Only embedded media is replaced on the wire, even inside Markdown code.
+export const media = /data:(?:[\w.+-]+\/[\w.+-]+(?:;[\w=.+-]+)*|;base64),[^\s"'\x60<>()]*/gi;
+export function separateMedia(text) {
+  const tag = randomBytes(5).toString('hex');
+  const data = new Map();
+  const source = text.replace(media, (uri) => {
+    const key = '⟦' + tag + '_' + data.size + '⟧';
+    data.set(key, uri);
+    return key;
+  });
+  return {
+    source,
+    restore: (value) => value.replace(marker, (key) => data.get(key) ?? key),
+  };
+}
 
 const cjk = '，。！？；：、（）【】「」《》“”';
 // A bare path or URL ends at Chinese punctuation and at sentence punctuation.
 const tail = '(?<![.,;:!?)*])';
 const span = (extra) => `(?:[^\\s"'\`<>,${extra}${cjk}]|,(?![\\u3400-\\u9fff]))+${tail}`;
-// One scan: never wrap earlier tokens in new tokens. Protect literal values,
-// not every string that might be code. This is not a general DLP filter.
+// Identify Markdown and other literal spans for local display formatting.
 const literals = new RegExp(
   [
-    '\\ufffc+',
     // A line-start fence. As in Markdown, an unclosed one runs to the end.
     '^[ \\t>]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)?(?<fence>`{3,}(?=[^`\\n]*$)|~{3,})[^\\n]*(?:\\n[\\s\\S]*?)??(?:\\n[ \\t>]*\\k<fence>[`~]*[ \\t]*(?=\\r?\\n|(?![\\s\\S]))|(?![\\s\\S]))',
     '(?<!`)```[^\\n]*\\n[\\s\\S]*?\\n[ \\t]*```(?=[ \\t]*(?:\\r?\\n|(?![\\s\\S])))',
     // Text that already contains this wrapper's own brackets.
     '⟦[^⟦⟧\\n]*⟧|[⟦⟧]',
-    'data:[\\w.+-]+\\/[\\w.+-]+(?:;[\\w=.+-]+)*,[^\\s"\'`<>()]*',
     '(?<!`)(?<tick>`+)(?!`)(?:[^`\\n]|(?!\\k<tick>(?!`))`+)+\\k<tick>(?!`)',
     '<!--[\\s\\S]*?-->',
     // Markdown and T3 markers whose exact English spelling has a meaning.
@@ -58,8 +62,7 @@ const marker = /⟦[^⟦⟧\n]*⟧/g;
 export const keysOf = (value) => value.match(marker) ?? [];
 export const withoutKeys = (value) => value.replace(marker, ' ');
 
-// The translator must read ordinary quantities, dates and compound words, or
-// it has to guess what a hidden value means ("27 December" became a year).
+// Ordinary quantities, dates and compound words are prose.
 const readable =
   /^(?:\d[\d,]*(?:\.\d+)?(?:[:/–-]\d[\d,]*(?:\.\d+)?)*(?:-?[a-zA-Z]{1,12})?|[A-Z]?[a-z]+(?:-[a-z]+){1,2}|and\/or|read\/write|input\/output|yes\/no|true\/false|e\.g|i\.e|a\.m|p\.m|U\.S|_[a-zA-Z]+_)$/;
 
@@ -124,22 +127,6 @@ function syntax(text) {
   return spans;
 }
 
-// Closed code blocks, as Markdown pairs their delimiters.
-export function fences(text) {
-  const ranges = [];
-  let open = null;
-  for (const match of text.matchAll(/^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})([^\n]*)/gm)) {
-    const [line, marker, info] = match;
-    if (!open) {
-      if (marker.startsWith('~') || !info.includes('`')) open = { start: match.index, marker };
-    } else if (marker.startsWith(open.marker) && !info.trim()) {
-      ranges.push({ start: open.start, end: match.index + line.length });
-      open = null;
-    }
-  }
-  return ranges;
-}
-
 // What opens a line: quote marks, then a list marker with a task box, or a
 // heading. The second set reads the forms these take in Chinese typography.
 const opening = /^([ \t]*)((?:>[ \t]*)*)((?:(\d+)[.)]|[-*+])[ \t]+)?(\[[ xX]\][ \t]+)?(#{1,6}[ \t]+)?/;
@@ -200,15 +187,15 @@ function repairLines(source, value) {
   }).join('\n');
 }
 
+// These temporary tokens are for language detection and display repairs only.
 export function protect(text) {
   const tag = randomBytes(5).toString('hex');
   const originals = [];
-  const covered = text.replace(credentials, (value) => '￼'.repeat(value.length));
-  const spans = syntax(covered);
+  const spans = syntax(text);
   const parts = [];
   let at = 0;
   literals.lastIndex = 0;
-  for (let match; (match = literals.exec(covered)); ) {
+  for (let match; (match = literals.exec(text)); ) {
     const offset = match.index;
     const span = match.groups.fence ? null : spans.get(offset);
     if (span) literals.lastIndex = offset + span.length;
@@ -217,45 +204,36 @@ export function protect(text) {
     const key = '⟦' + tag + '_' + originals.length + '⟧';
     parts.push(text.slice(at, offset), key);
     at = literals.lastIndex;
-    const block = /[\r\n]/.test(literal) || /^:::|^(?: {4}|\t)/.test(literal);
-    // Keep opaque media, T3 evidence references and our own delimiters local.
-    const hidden = block || /[⟦⟧]|data:[\w.+-]+\/|; ref=[\w-]+\]|\[assistant-quote-\d+\]/.test(literal) ||
-      covered.slice(offset, at).includes('\ufffc');
     originals.push({
       key,
       literal,
       expanded: span?.expanded,
-      block,
-      hidden,
-      link: covered.slice(offset - 2, offset) === '](',
+      code: !!match.groups.fence || /^(?:`|~{3}|<pre\b|<code\b| {4}|\t)/i.test(literal),
+      link: text.slice(offset - 2, offset) === '](',
     });
   }
   const masked = parts.join('') + text.slice(at);
   const entries = new Map(originals.map((entry) => [entry.key, entry]));
 
-  const show = (value) => value.replace(marker, (key) => {
-    const entry = entries.get(key);
-    return entry.hidden ? key : entry.literal;
-  });
-
-  // Only local placeholders need a one-to-one binding. Never substitute a
-  // credential into a different unit or let a broken key reach the caller.
-  function requirePlaceholders(keys, answer) {
-    const expected = new Set(keys);
-    if (/[⟦⟧]/.test(withoutKeys(answer))) throw new Error('lost placeholder');
-    for (const key of keysOf(answer)) if (!expected.delete(key)) throw new Error('placeholder mismatch');
-    if (expected.size) throw new Error('lost placeholder');
-  }
-
   // Match the longest literal at each position. Repeated copies consume
   // distinct keys in source order, without rescanning the answer for each.
   function hide(source, answer) {
+    if (answer === text) return masked;
     const keys = keysOf(source);
-    requirePlaceholders(keys.filter((key) => entries.get(key).hidden), answer);
+    // A reply can contain new or edited code. Keep that opaque as well.
+    if (/[`~<]|^(?: {4}|\t)/m.test(answer)) {
+      const rendered = protect(answer);
+      answer = rendered.masked.replace(marker, (key) => {
+        const entry = rendered.entries.get(key);
+        if (!entry.code) return entry.literal;
+        entries.set(key, entry);
+        return key;
+      });
+    }
     const copies = new Map();
     for (const key of keys) {
-      const { literal, hidden } = entries.get(key);
-      if (hidden) continue;
+      const { literal, code } = entries.get(key);
+      if (code) continue;
       if (!copies.has(literal)) copies.set(literal, []);
       copies.get(literal).push(key);
     }
@@ -276,33 +254,13 @@ export function protect(text) {
     return answer.replace(pattern, (match) => copies.get(match)?.pop() ?? match);
   }
 
-  // Only hidden keys survive in a plain record. Bind those by position
-  // before matching the visible literals in the saved translation.
-  function replay(reference, template) {
-    const current = show(masked.trim());
-    const keys = keysOf(current);
-    const saved = keysOf(reference);
-    const bound = new Map(saved.map((key, i) => [key, keys[i]]));
-    if (keys.length !== saved.length || unmask(reference, bound) !== current) throw new Error('placeholder mismatch');
-    return hide(masked, unmask(template, bound));
+  function restore(value, { display = false } = {}) {
+    const bound = new Map();
+    for (const [key, { literal, expanded }] of entries)
+      bound.set(key, value !== masked && expanded ? expanded : literal);
+    if (display) value = adapt(value, masked, bound, display === 'plain');
+    return value.replace(marker, (key) => bound.get(key) ?? key);
   }
-
-  // On replay the current call has fresh random keys. Bind by the saved source
-  // order, never by the order in which the translation uses them.
-  // `display` also adapts the text to T3's renderers. Text for an agent stays
-  // as the translator wrote it. 'plain' is for labels without Markdown.
-  function restore(value, { reference = masked, display = false } = {}) {
-    const keys = keysOf(reference);
-    if (keys.length !== originals.length) throw new Error('placeholder mismatch');
-    // Legacy keyed records stored every literal as a placeholder.
-    if (reference !== masked) requirePlaceholders(keys, value);
-    const bound = new Map(keys.map((key, i) => {
-      const { literal, expanded } = originals[i];
-      return [key, value !== reference && expanded ? expanded : literal];
-    }));
-    return unmask(display ? adapt(value, reference, bound, display === 'plain') : value, bound);
-  }
-  const unmask = (value, bound) => value.replace(marker, (key) => bound.get(key) ?? key);
   const adapt = (value, reference, bound, plain) => {
     const literal = (key) => bound.get(key) ?? key;
     return repairEmphasis(separateLiterals(value, literal, plain), value === reference ? null : reference, literal);
@@ -323,7 +281,7 @@ export function protect(text) {
     return repairLines(source, text);
   }
 
-  return { masked, prose: withoutKeys(masked), show, hide, replay, restore, originals, tidy };
+  return { masked, prose: withoutKeys(masked), entries, hide, restore, originals, tidy };
 }
 
 // Suggestions and summaries need the prose alone, even for plain records.

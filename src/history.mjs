@@ -288,12 +288,11 @@ export function createHistory(settings) {
 }
 
 // The requests an entry was translated with, and their answers. A long entry
-// has several. Text without prose, such as a code block, was never sent.
+// has several.
 const exchanges = (p) => p.sent ?? [[p.source, p.target]];
 
-// Every request repeats all earlier ones unchanged, including their masked
-// placeholders, and adds its own at the end. Never promote untrusted history
-// to a system message.
+// Every request repeats all earlier ones unchanged and adds its own at the end.
+// Never promote untrusted history to a system message.
 export function prefix(state, { draft = [], maxChars = Infinity, modelLanguage = 'en' } = {}) {
   const pairs = recent(state.pairs.concat(draft), maxChars - (state.summary?.length ?? 0));
   return [

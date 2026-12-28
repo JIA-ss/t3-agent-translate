@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdapter } from '../src/launch.mjs';
 import { translatorSettings } from '../src/config.mjs';
-import { renderChunk } from '../src/chunks.mjs';
 import { createClaude } from '../src/claude.mjs';
 
 // Marks each Chinese or English run, and records the final request of a call.
@@ -85,22 +84,6 @@ test('a sender note with a Chinese title is translated, not passed on', async ()
   a.close();
 });
 
-test('a reply with closed code blocks is one request, and only open halves are kept apart', async () => {
-  const rendered = [];
-  const render = async (text) => {
-    rendered.push(text);
-    return '<' + text + '>';
-  };
-  const state = {};
-  const whole = 'One\n\n```js\na\n```\n\nTwo\n\n~~~\nb\n~~~\n\nThree';
-  assert.equal(await renderChunk(state, whole, render), '<' + whole + '>');
-  assert.equal(await renderChunk(state, 'Four\n\n```\nc\n', render), '<Four\n\n>```\nc\n');
-  assert.equal(await renderChunk(state, 'd\n\n', render), 'd\n\n');
-  assert.equal(await renderChunk(state, 'e\n```\nFive\n\n```\nf', render), 'e\n```\n<Five\n\n>```\nf');
-  assert.equal(await renderChunk(state, '\n```\n', render), '\n```\n');
-  assert.equal(await renderChunk(state, 'Six', render), '<Six>');
-  assert.deepEqual(rendered, [whole, 'Four\n\n', 'Five\n\n', 'Six']);
-});
 
 test('Claude never offers one of T3 notices as a suggestion', async () => {
   const a = createClaude({ translate: async (text) => '译' + text });

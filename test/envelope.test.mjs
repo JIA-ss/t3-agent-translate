@@ -21,7 +21,7 @@ function model() {
   };
 }
 
-test('composer references, terminal output, page text, diffs and custom payloads stay local', async () => {
+test('composer references and comment code are sent while structured evidence stays local', async () => {
   const source = `请查 [Terminal: 中文日志; ref=term-1] [Preview annotation: 页面; ref=web]
 
 <t3_context version="1">
@@ -60,8 +60,9 @@ diff:
 </context>
 <context kind="file" id="lost" unavailable="true"/>
 </t3_context>`;
-  await model()(source, source.replace(/请查|改成红色|不要换行|请修复|留下测试/g, 'Translated'),
-    /证据|原始数据|中文日志|页面|主页|文件|标题|kind|comment|ref|color/);
+  await model()(source, source.replace(/请查|Terminal|中文日志(?=;)|Preview|annotation(?=:)|页面(?=;)|ref=term|ref=web|改成红色|不要换行|请修复|留下测试|原始数据/g,
+    (word) => word.includes('=') ? 'Translated=Translated' : 'Translated'),
+    /证据|主页|文件|标题|kind|comment|color/);
   const malformed = '请查 [Terminal: 普通标签]\n<t3_context version="1">\n普通文字';
   await model()(malformed, 'Translated [Translated: Translated]\n<Translated3_Translated Translated="1">\nTranslated');
 });

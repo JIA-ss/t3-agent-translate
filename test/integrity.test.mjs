@@ -49,7 +49,8 @@ test('prose between two pieces of evidence is translated', async () => {
 test('a sender line inside code or evidence is not a boundary', async () => {
   for (const held of ['~~~txt\n\nUser message:\n你好\n~~~', '<external_ide>\n\nUser message:\n你好\n</external_ide>']) {
     const a = fixture('codex');
-    assert.equal(sentText(await a.rewriteInput(turn('检查\n\n' + held + '\n请重试'))), 'Check\n\n' + held + '\nRetry');
+    assert.equal(sentText(await a.rewriteInput(turn('检查\n\n' + held + '\n请重试'))), 'Check\n\n' + (held.startsWith('~') ? held.replace('你好', 'Hello') : held) + '\nRetry');
+    assert.equal(a.calls.length, held.startsWith('~') ? 1 : 2);
     a.close();
   }
 });

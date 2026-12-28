@@ -168,9 +168,20 @@ test('native content wins over a pending notification and supports sanitized pro
   assert.match(JSON.stringify(calls.at(-1)), /Pending work/);
   assert.doesNotMatch(JSON.stringify(calls.at(-1)), /privateFunction|private.txt/);
 });
+test('native and generated summaries are accepted with ordinary bearer text', async () => {
+  const summary = 'Use Bearer fakeExampleTokenOnly for this example.';
+  for (const native of [true, false]) {
+    const a = fixture({ summary: () => summary });
+    await a.t(older('准备'), 'in', left);
+    await a.t.compact('left', { eventId: 'c', summary: native ? summary : undefined });
+    await a.t('继续', 'in', left);
+    assert.equal(a.summaries().length, native ? 0 : 1);
+    assert.match(JSON.stringify(a.calls.at(-1)), /Bearer fakeExampleTokenOnly/);
+    a.t.close();
+  }
+});
 test('unsafe and non-text summaries fall back to the masked transcript only', async () => {
   for (const summary of [
-    'Bearer ' + 'x'.repeat(26),
     'data:image/png;base64,mock',
     { encrypted_content: 'hidden' },
     '<system-reminder>private</system-reminder>',

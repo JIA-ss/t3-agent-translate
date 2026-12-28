@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmod, lstat, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { createAdapter } from '../src/launch.mjs';
@@ -257,6 +258,27 @@ test('enforces private absolute directory and file permissions and rejects symli
   assert.throws(() => usageReport(dirLink));
 });
 
+test('schema initialization waits out a competing writer for longer than 250 ms', async (t) => {
+  const dir = await tempDir(t);
+  const path = join(dir, 'usage.sqlite');
+  await writeFile(path, '', { mode: 0o600 });
+  const writer = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.argv[1]);
+    db.exec('BEGIN EXCLUSIVE');
+    process.send('locked');
+    setTimeout(() => db.close(), 450);
+  `, path], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(writer, 'exit');
+  const [ready] = await Promise.race([once(writer, 'message'), exited]);
+  assert.equal(ready, 'locked');
+  const store = openUsage(dir);
+  store.record({ provider: 'codex', kind: 'input', ok: true });
+  store.close();
+  assert.equal((await exited)[0], 0);
+  assert.equal(usageReport(dir).totals.requests, 1);
+});
+
 test('supports concurrent multi-process updates without losing counts', async (t) => {
   const dir = await tempDir(t);
   const worker = `
@@ -368,7 +390,7 @@ test('usage initialization and recording faults cannot stop a turn', async (t) =
   for (const usageDir of [file, dir]) {
     let calls = 0;
     const a = createAdapter('claude', { usageDir, timeoutMs: 500, modelLanguage: 'en' }, async () => {
-      const content = ['未翻译', 'Inspect', '已完成'][calls++];
+      const content = ['Inspect', '已完成'][calls++];
       return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
     });
     t.after(() => a.close());
@@ -384,7 +406,7 @@ test('usage initialization and recording faults cannot stop a turn', async (t) =
     assert.equal(input.message.content, 'Inspect');
     const output = await a.rewriteOutput({ type: 'result', subtype: 'success', result: 'Done' });
     assert.equal(output.result, '已完成');
-    assert.equal(calls, 3);
+    assert.equal(calls, 2);
   }
 });
 

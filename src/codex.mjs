@@ -294,12 +294,10 @@ export function createCodex({ translate }) {
       }
       const chunk = state.buffer.slice(0, end);
       state.buffer = state.buffer.slice(end);
-      const res = piece?.code && chunk === p.delta
-        ? { text: chunk, ok: true }
-        : await safe(chunk, p.threadId, {
-            eventId: p.itemId + ':' + (state.received.length + chunk.length),
-            ...(piece && { signal: piece.signal }),
-          });
+      const res = await safe(chunk, p.threadId, {
+        eventId: p.itemId + ':' + (state.received.length + chunk.length),
+        ...(piece && { signal: piece.signal }),
+      });
       if (piece?.signal.aborted) return null;
       state.received += chunk;
       if (piece?.sentence && res.ok) res.text = res.text.replace(/(?<=[。！？]) +$/, '');

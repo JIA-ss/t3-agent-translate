@@ -30,7 +30,7 @@ test('createAntigravity validates options', () => {
 });
 
 test('input translates ordinary user text in session/prompt and preserves protocol metadata', async () => {
-  const { translate, calls } = makeRecorder({ 'in:你好世界': 'Hello world' });
+  const { translate, calls } = makeRecorder({ 'in:  你好世界\n': ' Hello world  ' });
   const adapter = createAntigravity({ translate, failureText: '[翻译失败]' });
 
   const msg = {
@@ -54,8 +54,8 @@ test('input translates ordinary user text in session/prompt and preserves protoc
 
   const out = await adapter.input(msg);
   assert.equal(out, msg);
-  assert.deepEqual(calls, [{ text: '你好世界', direction: 'in', meta: { sessionId: 'sess_1' } }]);
-  assert.equal(out.params.prompt[0].text, '  Hello world\n');
+  assert.deepEqual(calls, [{ text: '  你好世界\n', direction: 'in', meta: { sessionId: 'sess_1' } }]);
+  assert.equal(out.params.prompt[0].text, ' Hello world  ');
   assert.equal(out.params.idempotencyKey, 'idem_1');
   assert.deepEqual(out.params._meta, { traceId: 't_1' });
   assert.deepEqual(out.params.prompt[0].annotations, { priority: 1 });

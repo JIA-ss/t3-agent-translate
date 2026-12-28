@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -153,25 +153,26 @@ for (const [name, f] of Object.entries(providers)) {
     assert.equal(x.shown(), before);
     assert.doesNotMatch(before, /Ready/);
   });
-  test(name + ' streams literal fence lines and replays the whole response after restart', async (t) => {
+  test(name + ' streams a translated fence atomically and replays the whole response after restart', async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'stream-test-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const x = fixture(t, name, null, dir);
-    const code = '1. ~~~js\nconst hiddenValue = 1;\n\n';
+    const code = '1. ~~~js\nconst hiddenValue = "sk-fake-stream-example-only";\n\n';
     const tail = '   ~~~~\n\nLast.';
     x.start();
     x.send('First.\n\n');
     await tick();
     x.send(code);
     await tick();
-    assert.equal(x.shown(), '第一段。\n\n' + code);
+    assert.equal(x.shown(), '第一段。\n\n');
     x.send(tail);
     const source = 'First.\n\n' + code + tail;
     await x.end(source);
     assert.equal(x.shown(), render(source));
-    assert.doesNotMatch(JSON.stringify(x.calls), /hiddenValue/);
+    assert.deepEqual(x.calls.map((c) => c.source), ['First.', code + tail]);
+    assert.ok(x.frames.some((msg) => f.read(msg)?.includes(code + '   ~~~~')));
     x.close();
-    for (const file of await readdir(dir)) assert.doesNotMatch((await readFile(join(dir, file))).toString(), /hiddenValue/);
+    assert.match((await readFile(join(dir, 'translation-history.sqlite'))).toString(), /sk-fake-stream-example-only/);
     const y = fixture(t, name, null, dir);
     if (name === 'claude') {
       const out = await y.a.rewriteOutput(claude(source));
@@ -197,11 +198,15 @@ test('a slow reader gets thousands of deltas through EOF, including an open fenc
   x.send('```\nLast.');
   const done = x.end();
   await wait(60);
-  assert.ok(x.lines.readableLength <= x.lines.readableHighWaterMark + 4096);
+  // Backpressure permits one complete frame beyond the high-water mark.
+  const frame = acp('agent_message_chunk', text('```js\n' + ('a'.repeat(16) + '\n').repeat(5000) + '```\n最后一段。'));
+  assert.ok(x.lines.readableLength <= x.lines.readableHighWaterMark + Buffer.byteLength(JSON.stringify(frame)) + 1);
   x.lines.resume();
   await done;
   assert.equal(x.shown(), '```js\n' + ('a'.repeat(16) + '\n').repeat(5000) + '```\n最后一段。');
-  assert.deepEqual(x.calls.map((c) => c.source), ['Last.']);
+  const source = '```js\n' + ('a'.repeat(16) + '\n').repeat(5000) + '```\nLast.';
+  assert.equal(x.calls.map((c) => c.source).join(''), source);
+  assert.equal(x.frames.filter((m) => providers.antigravity.read(m)?.includes('```')).length, 1);
 });
 
 test('Claude keeps a bare opening fence on a start frame across a tool barrier', async (t) => {
@@ -211,12 +216,12 @@ test('Claude keeps a bare opening fence on a start frame across a tool barrier',
   x.put(event('content_block_start', { index: 0, content_block: text('```\n') }));
   x.send('first line\n\n');
   await tick();
-  assert.equal(x.shown(), '```\nfirst line\n\n');
+  assert.equal(x.shown(), '');
   x.put({ type: 'system', subtype: 'status' });
   x.send('second line\n````\nLast.');
   await x.end(code + 'Last.');
   assert.equal(x.shown(), code + '最后一段。');
-  assert.deepEqual(x.calls.map((c) => c.source), ['Last.']);
+  assert.deepEqual(x.calls.map((c) => c.source), [code + 'Last.']);
 });
 
 test('an oversized stream keeps its shown prefix and renders the full snapshot once', async (t) => {
@@ -236,7 +241,7 @@ test('an oversized stream keeps its shown prefix and renders the full snapshot o
 
 test('a streamed request exceeding one translation batch extends its prefix in order', async (t) => {
   const x = fixture(t, 'codex');
-  const source = 'First.\n\n'.repeat(30);
+  const source = 'First.\n\n'.repeat(700);
   x.send(source);
   await x.end(source);
   assert.equal(x.calls.length, 2);

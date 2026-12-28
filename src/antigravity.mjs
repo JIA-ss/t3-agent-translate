@@ -1,6 +1,5 @@
 import { displayFields, translateAnswer } from './questions.mjs';
-import { renderChunk } from './chunks.mjs';
-import { translatePrompt } from './delegated.mjs';
+import { translatePrompt, translateSection } from './delegated.mjs';
 import { evidenceOnly } from './envelope.mjs';
 import { PartialDisplayError } from './protect.mjs';
 
@@ -76,6 +75,8 @@ function lruSet(map, key, value, maxSize) {
 
 function splitWhitespace(text) {
   const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+  // Indentation belongs to the first code line.
+  if (/(?:^|\n)(?: {4}|\t)/.test(match[1])) return { lead: '', core: text.trimEnd(), trail: match[3] };
   return {
     lead: match[1],
     core: match[2],
@@ -103,14 +104,14 @@ async function promptText(text, translate) {
     const workspace = /^\s*<workspace_folders>[\s\S]*?<\/workspace_folders>/.exec(value.slice(end));
     if (workspace) end += workspace[0].length;
     return (
-      (await translatePrompt(value.slice(0, runtime.index), translate)) +
+      (await translateSection(value.slice(0, runtime.index), translate)) +
       value.slice(runtime.index, end) +
-      (await translatePrompt(value.slice(end), translate))
+      (await translateSection(value.slice(end), translate))
     );
   };
   const body = (value) => translatePrompt(value, runtimeText);
   if (!wrapper) return body(text);
-  return wrapper[1] + (await body(wrapper[3])) + '</user_request>' + (await body(wrapper[4]));
+  return wrapper[1] + (await translateSection(wrapper[3], body)) + '</user_request>' + (await translateSection(wrapper[4], body));
 }
 
 function createMessageState() {
@@ -183,9 +184,8 @@ function resetStreamState(msgState) {
   msgState.streamCanReplayMerged = true;
 }
 
-function resetTurnState(msgState, preserveFence = false) {
+function resetTurnState(msgState) {
   resetStreamState(msgState);
-  if (!preserveFence) msgState.fence = '';
   msgState.cache.clear();
   msgState.mergedCache.clear();
   msgState.inFlight.clear();
@@ -407,7 +407,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     if (typeof result !== 'string' || result.trim().length === 0) {
       throw new Error('Translator returned an invalid input translation');
     }
-    return result.trim();
+    return result;
   }
 
   async function translateCoreOutCached(msgState, core, sessionId, replay, piece) {
@@ -429,7 +429,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         if (typeof result !== 'string' || result.trim().length === 0) {
           throw new Error('Translator returned an invalid output translation');
         }
-        return { ok: true, text: result.trim() };
+        return { ok: true, text: result };
       } catch (error) {
         return failed(core, error);
       }
@@ -443,7 +443,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         if (typeof result !== 'string' || result.trim().length === 0) {
           throw new Error('Translator returned an invalid output translation');
         }
-        return result.trim();
+        return result;
       })();
       msgState.inFlight.set(inFlightKey, pending);
     }
@@ -475,7 +475,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
 
     let shown = rawText;
-    if (!piece?.code && rawText.trim()) {
+    if (rawText.trim()) {
       const { lead, core, trail } = splitWhitespace(rawText);
       const res = await translateCoreOutCached(msgState, core, sessionId, replay, piece);
       if (piece?.signal.aborted) return rawText;
@@ -648,7 +648,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     if (TURN_BOUNDARY_UPDATES.has(kind) || (kind === 'state_update' && update.state === 'idle')) {
       const session = lruGet(sessions, sessionKey);
       if (session) {
-        resetTurnState(session.unnamed, kind !== 'state_update');
+        resetTurnState(session.unnamed);
         if (kind === 'state_update' && update.state === 'idle') {
           session.messages.clear();
         }
@@ -675,7 +675,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         return msg;
       }
 
-      if (!msgState.fence && useCache && typeof content.text === 'string') {
+      if (useCache && typeof content.text === 'string') {
         const mergedHit = lruGet(msgState.mergedCache, content.text);
         if (mergedHit !== undefined) {
           content.text = mergedHit;
@@ -683,14 +683,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         }
       }
 
-      if (piece) {
-        content.text = await translateOutputTextBlock(msgState, content.text, { isChunk: true, sessionId, replay, piece });
-        return piece.signal.aborted ? null : msg;
-      }
-      content.text = await renderChunk(msgState, content.text, (text) =>
-        translateOutputTextBlock(msgState, text, { isChunk: true, sessionId, replay })
-      );
-      return msg;
+      content.text = await translateOutputTextBlock(msgState, content.text, { isChunk: true, sessionId, replay, piece });
+      return piece?.signal.aborted ? null : msg;
     }
 
     // ACP v2 `agent_message` upsert: `content` omitted leaves unchanged;
@@ -735,9 +729,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       if (!isPlainObject(block) || block.type !== 'text' || monitorRecord(block.text)) {
         continue;
       }
-      block.text = await renderChunk(msgState, block.text, (text) =>
-        translateOutputTextBlock(msgState, text, { isChunk: false, sessionId, replay })
-      );
+      block.text = await translateOutputTextBlock(msgState, block.text, { isChunk: false, sessionId, replay });
     }
 
     return msg;
