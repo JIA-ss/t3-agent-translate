@@ -378,7 +378,7 @@ test('Claude adds only SDK-marked public narration to history, once and without 
   a.close();
 });
 
-test('usage separates validation retries and rejections from backend outages without retaining either text', async (t) => {
+test('usage records one request when a literal disappears and stores neither text', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'validation-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const a = fixture('claude', { dir, candidate: '译文缺少标记' });
@@ -387,19 +387,12 @@ test('usage separates validation retries and rejections from backend outages wit
     session_id: 's',
     message: { id: 'm', role: 'assistant', content: [{ type: 'text', text: 'Look at `hidden-call`.' }] },
   });
-  assert.equal(failed.message.content[0].text, '译文缺少标记 `hidden-call`.');
-  assert.equal(a.calls.at(-1).messages.at(-1).content, 'Look at');
+  assert.equal(failed.message.content[0].text, '译文缺少标记');
   a.close();
   const report = usageReport(dir);
-  assert.equal(report.totals.requests, 4);
+  assert.equal(report.totals.requests, 1);
   assert.equal(report.totals.failures, 0);
-  assert.deepEqual(
-    report.validation.map(({ kind, reason, action, count }) => [kind, reason, action, count]),
-    [
-      ['output', 'lost_placeholder', 'blocked', 1],
-      ['output', 'lost_placeholder', 'retry', 2],
-    ]
-  );
+  assert.deepEqual(report.validation, []);
   assert.doesNotMatch(JSON.stringify(report), /hidden-call|译文缺少|Look at/);
 });
 
@@ -423,13 +416,14 @@ test('public narration is isolated from adjacent unmarked reasoning, tools, and 
   assert.equal(a.calls.length, 1);
   assert.doesNotMatch(JSON.stringify(a.calls), /private|do not send/);
   event.message.content[1].thinking = 'Check Bearer ' + 'x'.repeat(26);
-  const repaired = await a.rewriteOutput(structuredClone(event));
-  assert.deepEqual(repaired.message.content[1], { type: 'text', text: '检查中。 Bearer ' + 'x'.repeat(26) });
+  const fallback = await a.rewriteOutput(structuredClone(event));
+  assert.deepEqual(fallback.message.content[1], { type: 'text', text: event.message.content[1].thinking });
+  assert.equal(a.calls.length, 2);
   assert.doesNotMatch(JSON.stringify(a.calls), /Bearer|xxxxxxxx/);
   a.close();
 });
 
-test('Claude restores an invalid paragraph from source while keeping validated translations out of the failed turn cache', async () => {
+test('Claude reuses a translation that lost a filename for its final result and history', async () => {
   const a = fixture('claude', { candidate: '第一段正常。\n\n丢失文件名的段落。\n\n最后一段。' });
   const source = 'Ready.\n\nChecked `privateName`.\n\nDone.';
   const response = await a.rewriteOutput({
@@ -438,7 +432,7 @@ test('Claude restores an invalid paragraph from source while keeping validated t
     message: { id: 'a', role: 'assistant', content: [{ type: 'text', text: source }] },
   });
   const display = response.message.content[0].text;
-  assert.equal(display, '第一段正常。\n\nChecked `privateName`.\n\n最后一段。');
+  assert.equal(display, '第一段正常。\n\n丢失文件名的段落。\n\n最后一段。');
   const final = await a.rewriteOutput({
     type: 'result',
     subtype: 'success',
@@ -446,11 +440,9 @@ test('Claude restores an invalid paragraph from source while keeping validated t
     result: source,
   });
   assert.equal(final.result, display);
-  assert.equal(a.calls.length, 5);
-  assert.equal(a.calls[1].messages.at(-1).content, 'Checked `privateName`.');
-  assert.ok(a.calls.slice(2).every((c) => !/Ready|Done|privateName/.test(JSON.stringify(c))));
+  assert.equal(a.calls.length, 1);
   await a.rewriteInput(claudeUser('开始'));
-  assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /第一段|丢失文件名|privateName|Checked/);
+  assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), exchange(source, display, 'Simplified Chinese'));
   a.close();
 });
 
@@ -501,7 +493,7 @@ test('a report that cannot be translated becomes a task_status pointer and the s
 });
 
 test('one envelope with several reports isolates the report that fails', async () => {
-  const a = fixture('claude', { candidate: '未翻译' });
+  const a = fixture('claude', { translate: (q) => q === '开始\n\n开始' ? 'Start\n\nStart' : '未翻译' });
   const text = [
     heading('completed', '"A" ') + ':\n开始\n\n开始',
     heading('failed', '"B" ') + ':\n缺少 `中文`',
@@ -540,7 +532,7 @@ test('scheduled tasks and T3 tool messages keep their sender note', async () => 
 test('an oversized prompt or a service refusal names its cause without quoting the message', async () => {
   for (const [text, status, reason, count] of [
     ['长'.repeat(400001), undefined, /40 万/, 0],
-    ['中文标识', 422, /拒绝翻译/, 3],
+    ['中文标识', 422, /拒绝翻译/, 1],
   ]) {
     const a = fixture('claude', { status });
     const [message] = (await a.rewriteInput(claudeUser(text))).message.errors;
@@ -956,3 +948,45 @@ test('an outage answers a permission request without Chinese and without stallin
   assert.equal(out.response.response.behavior, 'deny');
   assert.match(out.response.response.message, /could not be translated.*ask for the answer again/);
 });
+
+for (const provider of ['claude', 'codex', 'antigravity']) {
+  test(provider + ' delivers changed literals, numbers and line breaks once in both directions', async (t) => {
+    const prompt = '请检查 /tmp/old.js 和 [链接](https://old.example)\n保留 145 项。';
+    const input = 'Check /tmp/new.js and keep 154 items.';
+    const reply = 'See [report](https://old.example) in /tmp/old.js with 145 items.';
+    const output = '查看 [报告](https://new.example)\n共 154 项。';
+    const a = fixture(provider, { translate: (q) => q === prompt ? input : output });
+    t.after(() => a.close());
+    if (provider === 'claude') {
+      assert.equal((await a.rewriteInput(claudeUser(prompt))).message.content, input);
+    } else {
+      const request = await a.ask(1, prompt);
+      assert.equal((request.params.input ?? request.params.prompt)[0].text, input);
+      if (provider === 'codex') await a.settle(1);
+    }
+    assert.equal(a.calls.length, 1);
+    if (provider === 'claude') {
+      const message = await a.rewriteOutput({
+        type: 'assistant', session_id: 's',
+        message: { id: 'm', role: 'assistant', content: [{ type: 'text', text: reply }] },
+      });
+      assert.equal(message.message.content[0].text, output);
+    } else if (provider === 'codex') {
+      const message = await a.rewriteOutput({
+        method: 'item/completed',
+        params: { threadId: 's', turnId: 't', item: { id: 'i', type: 'agentMessage', text: reply } },
+      });
+      assert.equal(message.params.item.text, output);
+    } else {
+      const message = await a.rewriteOutput({
+        method: 'session/update',
+        params: { sessionId: 's', update: {
+          sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply + '\n\n' },
+        } },
+      });
+      assert.equal(message.params.update.content.text, output + '\n\n');
+    }
+    assert.equal(a.calls.length, 2);
+    assert.deepEqual(a.calls[1].messages.slice(0, -1), [...a.calls[0].messages, { role: 'assistant', content: input }]);
+  });
+}

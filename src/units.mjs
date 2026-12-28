@@ -1,12 +1,14 @@
-import { randomBytes } from 'node:crypto';
-import { keysOf, withoutKeys } from './protect.mjs';
+import { protect, withoutKeys } from './protect.mjs';
 
 const han = /\p{Script=Han}/u;
 const words = (value) => withoutKeys(value).match(/[A-Za-z][A-Za-z']+/g) ?? [];
 
 // Commands, signatures and names can stay as they are. A sentence cannot.
 const code = /^\s*\$ |=>|\s=\s|[{};]\s*$/;
-const sentence = (line) => !code.test(line) && words(line.replace(/\([^()]*\)|\]\[[^\]]*\]/g, ' ')).length > 3;
+const command = /^\s*(?:[-*+]\s+)?\[?(?:npm|pnpm|yarn|git|node|python3?|go|cargo)\s+\S+/;
+const signature = /^\s*(?:#+\s*)?\w+\s*\(|^\s*\[[^\]]*\]\[[^\]]*\]\s*$/;
+const proseLine = (line) => !code.test(line) && !command.test(line) && !signature.test(line);
+const sentence = (line) => words(line.replace(/\([^()]*\)|\]\[[^\]]*\]/g, ' ')).length > 3;
 
 // Split masked text into independently translatable units and keep every byte
 // of whitespace between them. Joining the unchanged units returns the input.
@@ -108,135 +110,35 @@ export function needsTranslation(core, inbound, modelLanguage, inEnglish = false
   return !han.test(prose) || /(?:\b(?:hello|hi|yes|no|thanks|ok)\b|[a-z]{3,}\s+[a-z]{2,})/i.test(prose);
 }
 
-const scales = new Map(
-  Object.entries({
-    k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9,
-    十: 10, 百: 100, 千: 1e3, 万: 1e4, 十万: 1e5, 百万: 1e6, 千万: 1e7, 亿: 1e8, 十亿: 1e9, 百亿: 1e10,
-  })
-);
-function numbers(value) {
-  const found = [];
-  const pattern =
-    /(\d+(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)[ \t]*(thousand|million|billion|bn|[kmb](?![a-z])|十亿|百亿|千万|百万|十万|[十百千万亿])?/gi;
-  for (const [, digits, unit] of withoutKeys(value).matchAll(pattern)) {
-    const number = Number(digits.replaceAll(',', ''));
-    found.push(unit ? [number, number * scales.get(unit.toLowerCase())] : [number]);
-  }
-  return found;
-}
-// Chinese states a reduced price as what is left of it: "20% off" is 打 8 折 or
-// 八折, and 75 折 or 七五折 leaves 75%.
-function discounts(source, result) {
-  const left = [...withoutKeys(result).matchAll(/(\d+(?:\.\d+)?|[一二三四五六七八九]{1,2})[ \t]*折/g)].map(([, digits]) =>
-    Number(digits.replace(/[一二三四五六七八九]/g, (digit) => '一二三四五六七八九'.indexOf(digit) + 1))
-  );
-  return left.flatMap((value) => {
-    const off = 100 - (value < 10 ? value * 10 : value);
-    return numbers(source).flat().some((number) => Math.abs(number - off) < 1e-9) ? [off] : [];
-  });
-}
-// Small counts can become words ("2 步" and "two steps"). Other values must
-// survive, allowing for 万, million and digit grouping.
-function lostNumber(source, result) {
-  const kept = [...numbers(result).flat(), ...discounts(source, result)];
-  const same = (a, b) => Math.abs(a - b) <= Math.abs(a) * 1e-9;
-  return numbers(source).some(
-    (options) => !(Number.isInteger(options[0]) && options[0] <= 12) && !options.some((a) => kept.some((b) => same(a, b)))
-  );
-}
-// Line roles that Markdown gives meaning to: headings, rows, lists, quotes.
-const role = (line) =>
-  /^\s*\|/.test(line)
-    ? '|' + line.replace(/\\\|/g, '').split('|').length
-    : (/^\s*(#{1,6}(?=\s)|[-*+](?=\s)(?:\s+\[[ xX]\])?|\d+[.)](?=\s)|>)/
-        .exec(line)?.[1]
-        .replace(/\d+[.)]/, '1')
-        .replace(/[*+]/, '-')
-        .replace(/\s+/g, '') ?? '');
-const shape = (value) => value.split('\n').map(role).filter(Boolean).join(' ');
-const rows = (value) => value.split('\n').filter((line) => line.trim());
-// Text wrapped at a fixed width can lose its line breaks: Markdown shows the
-// same paragraph. Other lines must stay separate.
-function sameRows(source, result) {
-  const lines = rows(source);
-  const wrapped = lines.filter((line, i) => {
-    if (!i || role(line)) return false;
-    const last = lines[i - 1].trimEnd();
-    return last.length >= 50 || (/^\s*[a-z⟦([]/.test(line) && !/[.!?:;|]$/.test(last));
-  }).length;
-  const count = rows(result).length;
-  return count <= lines.length && count >= lines.length - wrapped;
-}
-
-// An answer that stops early, or that replies instead of translating, differs
-// in length far beyond what the language pair explains.
-const letters = (value) => (withoutKeys(value).match(/\p{L}/gu) ?? []).length;
-function wrongLength(source, result, inbound) {
-  const from = letters(source);
-  const to = letters(result);
-  if (from > 250 && to < from * 0.12) return true;
-  if (!inbound) return to > from + 60;
-  const cjk = (withoutKeys(source).match(/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Hangul}]/gu) ?? []).length;
-  return (cjk > 60 && to < cjk * 0.6) || to > cjk * 14 + (from - cjk) * 3 + 200;
-}
-
-// Returns null, or { reason, usable }. A usable result is retried once, and
-// shown if the retry is no better. Anything else is never shown or sent.
-export function inspect(source, result, { inbound, modelLanguage }) {
-  const prose = withoutKeys(result);
-  if (!/\p{L}/u.test(prose)) return { reason: 'untranslated reply', usable: false };
-  // One line that comes back as several is an answer, not a translation.
-  if (rows(source).length === 1 && rows(result).length > 1) return { reason: 'layout mismatch', usable: false };
+// Only retry prose that still reads like the source language. A reply
+// remains displayable after a failed retry. A source-language prompt does not.
+export function untranslated(source, result, { inbound, modelLanguage }) {
+  // Unmatched paths and code spans in the answer are still not prose.
+  const text = withoutKeys(result);
+  const prose = (/[\x60/\\]/.test(text) ? protect(text).prose : text).replace(quoted, ' ');
+  if (!/\p{L}/u.test(prose)) return null;
+  const lines = prose.split('\n').filter(proseLine);
   if (inbound) {
-    if (!['ja', 'ko', 'ru'].includes(modelLanguage)) {
-      // Quoted interface text and names can legitimately keep their script.
-      const bare = prose.replace(quoted, ' ').replace(/\([^)\n]*\)|（[^）\n]*）/g, ' ');
-      const body = /\p{L}/u.test(bare) ? bare : prose;
-      const count = (body.match(/(?!\p{Script=Latin})\p{L}/gu) ?? []).length;
-      if (count > words(body).length) return { reason: 'untranslated input', usable: false };
-      if (count || (source === result && sentence(prose))) return { reason: 'untranslated input', usable: true };
-    }
-  } else if (notChinese(prose)) {
-    return { reason: 'untranslated reply', usable: han.test(prose) && result !== source };
-  } else if (!han.test(prose)) {
-    const left = words(result);
-    if (result.split('\n').some(sentence)) return { reason: 'untranslated reply', usable: false };
-    // A product name or an acronym is already in its final form.
-    if (left.some((word) => /^[a-z]{3,}$/.test(word))) return { reason: 'untranslated reply', usable: true };
-  } else {
-    const lines = new Set(source.split('\n').map((line) => line.trim()));
-    if (
-      result
-        .split('\n')
-        .some((line) => lines.has(line.trim()) && !han.test(line) && sentence(line.replace(quoted, ' ')))
-    )
-      return { reason: 'untranslated reply', usable: true };
+    const bare = prose.replace(/\([^)\n]*\)|（[^）\n]*）/g, ' ');
+    const body = /\p{L}/u.test(bare) ? bare : prose;
+    if (['ja', 'ko', 'ru'].includes(modelLanguage))
+      return han.test(body) && !notChinese(body) && source === result ? 'blocked' : null;
+    const count = (body.match(/(?!\p{Script=Latin})\p{L}/gu) ?? []).length;
+    if (count > words(body).length || (han.test(body) && source === result)) return 'blocked';
+    if (count || (source === result && lines.some(sentence))) return 'partial';
+    return null;
   }
-  if (wrongLength(source, result, inbound)) return { reason: 'length mismatch', usable: true };
-  if (lostNumber(source, result)) return { reason: 'number mismatch', usable: true };
-  if (!sameRows(source, result) || shape(source) !== shape(result)) return { reason: 'layout mismatch', usable: true };
-  return null;
-}
-
-// Last attempt for a unit: hide its numbers too, so digits come back exactly.
-export function hideNumbers(core) {
-  const tag = randomBytes(5).toString('hex');
-  const values = [];
-  const text = core.replace(/⟦[^⟦⟧\n]*⟧|^\s*\d+[.)](?=\s)|\d+(?:[.,:]\d+)*/gm, (match) => {
-    if (match.startsWith('⟦') || /[.)]$/.test(match)) return match;
-    values.push(match);
-    return '⟦' + tag + '_' + (values.length - 1) + '⟧';
-  });
-  const own = new RegExp('⟦' + tag + '_(\\d+)⟧', 'g');
-  return {
-    text,
-    count: values.length,
-    show(result) {
-      const used = keysOf(result).filter((key) => key.startsWith('⟦' + tag));
-      if (used.length !== values.length || new Set(used).size !== used.length) throw new Error('lost placeholder');
-      return result.replace(own, (_, i) => values[i]);
-    },
-  };
+  if (notChinese(prose)) return han.test(prose) ? 'partial' : 'untranslated';
+  if (!han.test(prose)) {
+    const englishLine = (line) => {
+      const list = words(line);
+      if (list.length > 1 && list.every((word) => /^[A-Z]/.test(word))) return false;
+      return sentence(line) || clearlyEnglish(line) || list.some((word) => /^[a-z]{3,}$/.test(word) || english.test(word));
+    };
+    return lines.some(englishLine) ? 'untranslated' : null;
+  }
+  const originals = new Set(withoutKeys(source).replace(quoted, ' ').split('\n').map((line) => line.trim()));
+  return lines.some((line) => originals.has(line.trim()) && !han.test(line) && sentence(line)) ? 'partial' : null;
 }
 
 export async function pool(items, size, run) {

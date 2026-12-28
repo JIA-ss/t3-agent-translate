@@ -118,12 +118,11 @@ test('Chinese replies are repaired, but nothing the user typed or the agent rece
   assert.equal(await translate('**重点：**检查这个', 'in'), '**Focus:**check this');
 });
 test('an incomplete translation is repaired too', async () => {
-  const { translate } = fixture((s) =>
-    s.includes('\n\n') || s.startsWith('This') ? s : s.startsWith('**Note') ? '**注意：**正文内容' : s
-  );
-  await assert.rejects(translate('**Note:** body text\n\nThis line always stays in English here.', 'out'), (error) => {
+  const { translate } = fixture(() => '**注意：**正文内容\n\n丢失占位符');
+  const second = 'This line has a Bearer ' + 'x'.repeat(30);
+  await assert.rejects(translate('**Note:** body text\n\n' + second, 'out'), (error) => {
     assert.ok(error instanceof PartialDisplayError);
-    assert.equal(error.display, '**注意**：正文内容\n\nThis line always stays in English here.');
+    assert.equal(error.display, '**注意**：正文内容\n\n' + second);
     return true;
   });
 });

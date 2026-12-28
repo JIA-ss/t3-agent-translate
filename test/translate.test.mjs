@@ -15,14 +15,14 @@ function model(answer, config = local) {
   });
 }
 
-test('masking is reversible and strictly validates token count and identity', () => {
+test('masking is reversible and local code blocks stay hidden', () => {
   const input = '检查 `main()` 与 https://example.org/a?b=1\n```js\nconst x=42\n```';
-  const { masked, restore } = protect(input);
+  const { masked, restore, show } = protect(input);
   assert.doesNotMatch(masked, /main|example|const/);
   assert.equal(restore(masked), input);
-  for (const bad of ['', masked + masked, masked.replace('0⟧', '2⟧')]) assert.throws(() => restore(bad));
+  assert.doesNotMatch(show(masked), /const/);
 });
-test('translations restore reordered literals by identity and require every key exactly once', async () => {
+test('translations restore reordered literals by identity without requiring every literal', async () => {
   const input = 'Remove the `auto-save` rule from `settings.md`.';
   const swap = (s) => {
     const [rule, file] = keysOf(s);
@@ -39,27 +39,15 @@ test('translations restore reordered literals by identity and require every key 
     await model((s) => 'Check ' + s.match(/`[^`]+`/g).reverse().join(' in '))('检查 `one` 里的 `two`', 'in'),
     'Check `two` in `one`'
   );
-  for (const bad of [
-    ([a]) => a,
-    ([a]) => a + a,
-    ([a, b]) => b + a + b,
-    ([a, b]) => b + a.replace('_0', '_9'),
-    ([a, b]) => b + a + '⟦',
-    ([a, b]) => b + a + '⟦other_0⟧',
-  ]) assert.throws(() => restore(bad(keysOf(masked))), /placeholder/);
+  const [key] = keysOf(masked);
+  assert.equal(restore(key), '`auto-save`');
 });
 
-test('link targets stay in destinations and fenced code stays on separate lines', async () => {
-  for (const source of ['Check [`one`](custom:two)', 'Check `one`\n```js\nexample()\n```']) {
-    const guard = protect(source);
-    const [first, second] = keysOf(guard.masked);
-    assert.doesNotThrow(() => guard.checkPlacement(guard.masked, guard.masked));
-    assert.throws(() => guard.checkPlacement(guard.masked, `检查 ${second} 和 ${first}`), /placeholder/);
-    let calls = 0;
-    const t = model((s) => ++calls === 1 ? `检查 ${keysOf(s).join(' 和 ')}` : s.replace('Check', '检查'));
-    assert.equal(await t(source, 'out'), source.replace('Check', '检查'));
-    assert.equal(calls, 2);
-  }
+test('changed link destinations are accepted and matching ones still get local repairs', async () => {
+  let calls = 0;
+  const changed = model(() => (calls++, '检查 custom:two 和 `one`'));
+  assert.equal(await changed('Check [`one`](custom:two)', 'out'), '检查 custom:two 和 `one`');
+  assert.equal(calls, 1);
   const t = model((s) => s.replace('Check', '检查').replace('](', '] （ ').replace(')', ' ）'));
   assert.equal(await t('Check [link](file:///tmp/a b)', 'out'), '检查 [link](file:///tmp/a b)');
 });
@@ -80,11 +68,11 @@ test('chat literals go directly to the translator, no tools or previous history'
   assert.equal(await translate('Check `x`', 'out'), '检查 `x`');
   assert.equal(count, 2);
 });
-test('rejects malformed, untranslated, or truncated input and missing code', async () => {
+test('rejects malformed, untranslated, or truncated input but accepts missing inline code', async () => {
   for (const answer of ['', '请检查', 'Inspect⟦unknown⟧', 'Inspect\u0000now']) {
     await assert.rejects(model(() => answer)('请检查 `value`', 'in'));
   }
-  assert.equal(await model(() => 'Inspect')('请检查 `value`', 'in'), 'Inspect `value`');
+  assert.equal(await model(() => 'Inspect')('请检查 `value`', 'in'), 'Inspect');
   const bad = makeTranslator(translatorSettings(local, ''), async () =>
     Response.json({ choices: [{ finish_reason: 'length', message: { content: 'Check' } }] })
   );
@@ -219,23 +207,17 @@ test('measurements may move relative to literal keys across prose, lines and tab
   }
 });
 
-test('independently valid paragraphs can repair a display from two incomplete translations', async () => {
+test('a missing literal does not split a batch or change its replay', async () => {
   let calls = 0;
-  const t = model(
-    (s) => {
-      if (++calls === 1) return '检查 `alpha`。\n\n缺少名称。';
-      assert.equal(s, 'Keep `beta`.');
-      return '保留 `beta`。';
-    },
-    { ...local, context: true }
-  );
+  const answer = '检查 `alpha`。\n\n缺少名称。';
+  const t = model(() => (calls++, answer), { ...local, context: true });
   const text = 'Check `alpha`.\n\nKeep `beta`.';
   const meta = { sessionId: 's', eventId: 'r' };
-  for (const replay of [false, true])
-    assert.equal(await t(text, 'out', { ...meta, replay }), '检查 `alpha`。\n\n保留 `beta`。');
-  assert.equal(calls, 2);
+  for (const replay of [false, true]) assert.equal(await t(text, 'out', { ...meta, replay }), answer);
+  assert.equal(calls, 1);
   t.close();
 });
+
 test('bare paths and URLs end at Chinese prose, and keep ordinary punctuation', () => {
   for (const [text, literal] of [
     ['目录 /Users/a/autopilot；代码在上级', '/Users/a/autopilot'],
@@ -295,14 +277,20 @@ test('reordered input and echo bind visible Chinese paths and hidden tokens', as
   assert.equal(calls, 2);
   t.close();
 });
-test('a reordered input still needs every original marker exactly once', async () => {
-  for (const bad of [([x]) => x, ([x]) => x + x, ([x, y]) => x + y + y, ([x]) => x + '⟦unknown⟧']) {
-    const source = '找 `one` 和 `two`';
-    const { masked, restore } = protect(source);
-    assert.throws(() => restore('Find ' + bad(keysOf(masked))), /placeholder/);
-    const t = model((s) => keysOf(s).length ? 'Find ' + bad(keysOf(s)) : s === '找' ? 'Find' : 'and');
-    assert.equal(await t(source, 'in'), 'Find `one` and `two`');
-    t.close();
+test('lost, duplicate and unknown credential placeholders fail closed without a retry', async () => {
+  const token = 'sk-' + 'x'.repeat(32);
+  for (const dir of ['in', 'out']) {
+    for (const corrupt of [(key) => '', (key) => key + key, (key) => key + '⟦unknown⟧', (key) => key.slice(1)]) {
+      const calls = [];
+      const t = model((s) => {
+        calls.push(s);
+        return (dir === 'in' ? 'Check ' : '检查 ') + corrupt(keysOf(s)[0]);
+      });
+      await assert.rejects(t((dir === 'in' ? '检查 ' : 'Check ') + token, dir), /placeholder/);
+      assert.equal(calls.length, 1);
+      assert.doesNotMatch(calls[0], /xxxx/);
+      t.close();
+    }
   }
 });
 
@@ -426,19 +414,26 @@ test('a batch stays within 5000 characters including paragraph separators', asyn
   assert.deepEqual(calls, [2500, 2500]);
 });
 
-test('a paragraph wrapped at a fixed width may be reflowed, separate short lines may not', async () => {
+test('reflowed paragraphs and short lines both pass through once', async () => {
   let calls = 0;
   const translate = model((s) => (calls++, s.includes('Name') ? (calls === 1 ? '名称 完成' : '名称\n完成') : '这个段落会重新换行显示。'));
   const wrapped = 'This paragraph is wrapped at a fixed width by the author of\nthe document and continues on another line.';
   assert.equal(await translate(wrapped, 'out'), '这个段落会重新换行显示。');
   assert.equal(calls, 1);
   calls = 0;
-  assert.equal(await translate('Name\nDone', 'out'), '名称\n完成');
-  assert.equal(calls, 2);
+  assert.equal(await translate('Name\nDone', 'out'), '名称 完成');
+  assert.equal(calls, 1);
 });
 
-test('signatures, commands and names may stay unchanged after one retry', async () => {
+test('signatures, commands, quoted UI text and names do not trigger a retry', async () => {
   for (const source of [
+    'Claude Code',
+    '“Check the box to proceed”',
+    'Alice Smith',
+    'Visual Studio Code Insiders',
+    'npm test',
+    'git status',
+    'const x = 1;',
     '### send(req, path, [options])',
     '### loadAll (string [, iterator] [ , options ])',
     '[![github actions][actions-image]][actions-url]',
@@ -448,47 +443,65 @@ test('signatures, commands and names may stay unchanged after one retry', async 
   ]) {
     let calls = 0;
     assert.equal(await model((s) => (calls++, s))(source, 'out'), source);
-    assert.equal(calls, 2, source);
-  }
-  await assert.rejects(model((s) => s)('This sentence stayed in English.', 'out'), /untranslated/);
-});
-
-test('a retry never replaces a usable answer with nothing', async () => {
-  for (const retry of ['# libexample\n\nA library.', '⟦other_0⟧', '']) {
-    let calls = 0;
-    const translate = model((s) => (calls++ ? retry : s.replace('Ready.', '就绪。')));
-    assert.equal(await translate('# libexample\n\nReady.', 'out'), '# libexample\n\n就绪。');
-    assert.equal(calls, 3);
+    assert.equal(calls, 1, source);
   }
 });
 
-test('a changed number retries only that unit, then masks its digits', async () => {
-  const calls = [];
-  const translate = model((s) => {
-    calls.push(s);
-    return s.replace('Ready', '就绪').replace('Count', '数量').replace('145', '154');
-  });
-  assert.equal(await translate('Ready\n\nCount 145', 'out'), '就绪\n\n数量 145');
-  assert.deepEqual(calls.slice(0, 2), ['Ready\n\nCount 145', 'Count 145']);
-  assert.equal(calls.length, 3);
-  assert.match(calls[2], /^Count ⟦[a-f0-9]+_0⟧$/);
+test('source language gets one standalone retry and only replies can keep untranslated prose', async () => {
+  for (const [dir, source, translation] of [['out', 'This sentence stayed in English.', '这是译文。'], ['in', '请检查', 'Check']]) {
+    for (const retry of [source, translation, '', '⟦unknown⟧']) {
+      const calls = [];
+      const t = model((s, req) => (calls.push(req.messages), calls.length === 1 ? source : retry), { ...local, context: true });
+      const result = t(source, dir, { sessionId: 's' });
+      if (retry === translation) assert.equal(await result, translation);
+      else if (dir === 'out') assert.equal(await result, source);
+      else await assert.rejects(result);
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[1], [
+        { role: 'system', content: standalone(dir === 'in' ? 'English' : 'Simplified Chinese') },
+        { role: 'user', content: source },
+      ]);
+      t.close();
+    }
+  }
 });
 
-test('unusable units fall back to lines then prose between keys, usable ones survive failed repair', async () => {
-  const calls = [];
-  const translate = model((s) => {
-    calls.push(s);
-    if (/[⟦`]/.test(s)) return '标记丢失';
-    return { Run: '运行', then: '然后', Continue: '继续' }[s];
-  });
-  assert.equal(await translate('Run `first` then `second`\nContinue', 'out'), '运行 `first` 然后 `second`\n继续');
-  assert.equal(calls.filter((s) => s.includes('\n')).length, 3);
-  assert.equal(calls.filter((s) => s.startsWith('Run ') && !s.includes('\n')).length, 2);
-  assert.deepEqual(calls.filter((s) => !/[⟦`]/.test(s)).sort(), ['Continue', 'Run', 'then']);
-  let attempts = 0;
-  const imperfect = model(() => ++attempts === 3 ? '' : '检查清单');
-  assert.equal(await imperfect('- Checklist', 'out'), '检查清单');
-  assert.equal(attempts, 3);
+test('layout, length, numbers and inline code do not cause additional calls in either direction', async () => {
+  for (const [dir, source, result] of [
+    ['out', 'See /tmp/old.js', '/tmp/new.js'],
+    ['in', '查看 /tmp/old.js', 'See /tmp/中文路径.js'],
+    ['out', 'Ready\n\nCount 145', '就绪\n\n数量 154'],
+    ['out', 'Run `first` then `second`\nContinue', '标记丢失'],
+    ['out', 'A very long report. '.repeat(50), '短。'],
+    ['in', '请检查 `first` 和 `second`', 'Check\n\nnext.'],
+    ['in', '检查 400 个项目。'.repeat(50), 'Check 100.'],
+  ]) {
+    const calls = [];
+    const t = model((s) => (calls.push(s), result));
+    assert.equal(await t(source, dir), result + (source.endsWith(' ') ? ' ' : ''));
+    assert.deepEqual(calls, [source.trim()]);
+  }
+});
+
+test('merged or expanded adjacent prose stays together, but code and fields require separate bindings', async () => {
+  for (const answer of ['开始结束', '开始\n\n中间\n\n结束']) {
+    const calls = [];
+    const t = model((s) => (calls.push(s), answer));
+    assert.equal(await t('Start\n\nEnd', 'out'), answer);
+    assert.deepEqual(calls, ['Start\n\nEnd']);
+  }
+  for (const block of ['```js\nprivate()\n```', '\n    private()', null]) {
+    const calls = [];
+    const t = model((s) => {
+      calls.push(s);
+      return { Start: '开始', End: '结束' }[s] ?? '开始结束';
+    });
+    if (block)
+      assert.equal(await t('Start\n' + block + '\nEnd', 'out'), '开始\n' + block + '\n结束');
+    else
+      assert.deepEqual(await t.fields([{ text: 'Start' }, { text: 'End' }], 'out'), ['开始', '结束']);
+    assert.deepEqual(calls, ['Start\n\nEnd', 'Start', 'End']);
+  }
 });
 
 test('commands, skills, alert markers, quote references and Insight headings retain exact spelling', async () => {
@@ -579,8 +592,8 @@ test('a reduced price stated the Chinese way keeps its number', async () => {
   assert.equal(await translate('There is a 15% discount now.', 'out'), '现在打 85 折。');
   assert.equal(await translate('Take 25% off the price.', 'out'), '现在打七五折。');
   assert.equal(requests, 3);
-  await translate('It is now 30% off today.', 'out');
-  assert.ok(requests > 4, 'a wrong discount is checked again');
+  assert.equal(await translate('It is now 30% off today.', 'out'), '现在打 6 折。');
+  assert.equal(requests, 4);
 });
 
 test('indented Chinese prose is translated and indented code stays', () => {
@@ -594,7 +607,7 @@ test('image punctuation, destinations and multiline HTML tags survive', async ()
     '译！ ![译](img(large).png) ![](empty.png) ' + tag + '译</span>');
 });
 
-test('task states, ordered numbers, table pipes and alignment are repaired before validation', async () => {
+test('task states, ordered numbers, table pipes and alignment are repaired locally', async () => {
   const source = '- [x] Done\n- [ ] Pending\n23. Next\n24) Last\n\n| Name | State |\n| :--- | ---: |\n| Status: ready | Yes |\n\nNote: Today';
   const expected = '- [x] 译\n- [ ] 译\n23. 译\n24) 译\n\n| 译 | 译 |\n| :--- | ---: |\n| 译： 译 | 译 |\n\n译： 译';
   await rendering((s) => s.replace('[译]', '[ ]').replace('- [ ] 译\n- [ ]', '- [ ] 译\n- [x]')
@@ -678,7 +691,7 @@ test('Japanese, Korean and Russian replies need Chinese, quoted names can stay',
     const t = model((s) => ++calls === 1 ? s : '检查完成。');
     assert.equal(await t(source, 'out'), '检查完成。');
     assert.equal(calls, 2);
-    await assert.rejects(model((s) => s)(source, 'out'), /untranslated/);
+    assert.equal(await model((s) => s)(source, 'out'), source);
   }
   const text = '这里的“さくら”是人名。';
   assert.equal(await model(() => '意外翻译')(text, 'out'), text);
@@ -696,18 +709,12 @@ test('direct literals survive overlap, repetition, word boundaries and extra occ
     'xsrc/a.ts src/a.tsx ' + first + ' ' + second + ' src/a.ts');
 });
 
-test('lost, altered and foreign markers retry directly then with all literals and numbers hidden', async () => {
-  for (const bad of ['检查 123', '检查 src/a.tsx 123', '检查 src/a.ts ⟦unknown⟧ 123', '检查 src/a.ts ⟧ 123']) {
-    const calls = [];
-    const t = model((s) => {
-      calls.push(s);
-      return calls.length < 3 ? bad : s.replace('Check', '检查');
-    }, { ...local, context: true });
-    const source = 'Check src/a.ts 123';
-    assert.equal(await t(source, 'out', { sessionId: 'test' }), '检查 src/a.ts 123');
-    assert.deepEqual(calls.slice(0, 2), [finalRequest('Simplified Chinese', source), source]);
-    assert.equal(calls.length, 3);
-    assert.match(calls[2], /^Check ⟦[a-f0-9]+_0⟧ ⟦[a-f0-9]+_0⟧$/);
+test('foreign and incomplete placeholder tokens are never displayed', async () => {
+  for (const bad of ['检查 src/a.ts ⟦unknown⟧ 123', '检查 src/a.ts ⟧ 123']) {
+    let calls = 0;
+    const t = model(() => (calls++, bad));
+    await assert.rejects(t('Check src/a.ts 123', 'out'), /placeholder/);
+    assert.equal(calls, 1);
   }
 });
 
@@ -761,4 +768,27 @@ test('400,000-character reply with repeated literal prefixes finishes in bounded
   const large = 'See `' + 'x'.repeat(399994) + '`';
   const guard = protect(large);
   assert.ok(guard.hide(guard.masked, large) === guard.masked);
+});
+
+test('single newlines still locate code blocks and labels without a second request', async () => {
+  const calls = [];
+  const t = model((s) => (calls.push(s), '开始\n结束'));
+  const block = '```sh\nprivate_command\n```';
+  assert.equal(await t('Start\n' + block + '\nEnd', 'out'), '开始\n' + block + '\n结束');
+  assert.deepEqual(await t.fields([{ text: 'Start' }, { text: 'End' }], 'out'), ['开始', '结束']);
+  assert.deepEqual(calls, ['Start\n\nEnd', 'Start\n\nEnd']);
+});
+
+test('input fields cannot trigger another round after their standalone language retry', async () => {
+  const calls = [];
+  const t = model((s) => (calls.push(s), s.replace('开始', 'Start')));
+  await assert.rejects(t.fields([{ text: '开始', own: true }, { text: '结束', own: true }], 'in'), /untranslated/);
+  assert.deepEqual(calls, ['开始\n\n结束', '结束']);
+});
+
+test('a leading indented code block never joins the translation request', async () => {
+  const calls = [];
+  const t = model((s) => (calls.push(s), '已完成'));
+  assert.equal(await t('    private_command\n\nDone', 'out'), '    private_command\n\n已完成');
+  assert.deepEqual(calls, ['Done']);
 });

@@ -63,14 +63,14 @@ diff:
   await model()(source, source.replace(/请查|改成红色|不要换行|请修复|留下测试/g, 'Translated'),
     /证据|原始数据|中文日志|页面|主页|文件|标题|kind|comment|ref|color/);
   const malformed = '请查 [Terminal: 普通标签]\n<t3_context version="1">\n普通文字';
-  await model()(malformed, 'Translated [Translated: Translated]\n<t3_context version="1">\nTranslated');
+  await model()(malformed, 'Translated [Translated: Translated]\n<Translated3_Translated Translated="1">\nTranslated');
 });
 
 test('app evidence with and without a timestamp surrounds ordinary requests', async () => {
   const before = '<external_ide>页面\n<assistant_citations>证据</assistant_citations></external_ide>';
   const after = '<external_tab-2 updated_at="2026-01-01">证据</external_tab-2>';
   await model()(before + '请查' + after, before + 'Translated' + after, /证据|页面|external/);
-  await model()('<external_ide>请查</external_other>', '<external_ide>Translated</external_other>');
+  await model()('<external_ide>请查</external_other>', '<Translated_Translated>Translated</Translated_Translated>');
 });
 
 test('only a complete terminal output instruction with valid JSON is an envelope', async () => {
@@ -81,7 +81,7 @@ test('only a complete terminal output instruction with valid JSON is an envelope
     'If you could not finish, still submit, with the fields that say so. A rejected submission names what did not fit: correct it and submit again.',
   ].join('\n');
   await model()('请查\n\n' + suffix, 'Translated\n\n' + suffix, /证据|program|submit/);
-  await model()('请查 t3_submit_output 说明', 'Translated t3_submit_output Translated');
+  await model()('请查 t3_submit_output 说明', 'Translated Translated3_Translated_Translated Translated');
   assert.equal(splitEnvelope(suffix.replace('{"type"', '{type')), null);
   assert.equal(splitEnvelope(suffix + '\n继续'), null);
 });

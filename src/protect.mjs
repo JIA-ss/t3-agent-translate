@@ -60,7 +60,6 @@ export const withoutKeys = (value) => value.replace(marker, ' ');
 
 // The translator must read ordinary quantities, dates and compound words, or
 // it has to guess what a hidden value means ("27 December" became a year).
-// Digits are compared after translation instead.
 const readable =
   /^(?:\d[\d,]*(?:\.\d+)?(?:[:/–-]\d[\d,]*(?:\.\d+)?)*(?:-?[a-zA-Z]{1,12})?|[A-Z]?[a-z]+(?:-[a-z]+){1,2}|and\/or|read\/write|input\/output|yes\/no|true\/false|e\.g|i\.e|a\.m|p\.m|U\.S|_[a-zA-Z]+_)$/;
 
@@ -107,7 +106,7 @@ function syntax(text) {
       tags.delete(name);
     }
   }
-  let blank = false;
+  let blank = true;
   let list = false;
   let indented = false;
   for (const { 0: line, index } of text.matchAll(/(?:^|(?<=\n))[^\r\n]*/g)) {
@@ -239,11 +238,22 @@ export function protect(text) {
     return entry.hidden ? key : entry.literal;
   });
 
+  // Only local placeholders need a one-to-one binding. Never substitute a
+  // credential into a different unit or let a broken key reach the caller.
+  function requirePlaceholders(keys, answer) {
+    const expected = new Set(keys);
+    if (/[⟦⟧]/.test(withoutKeys(answer))) throw new Error('lost placeholder');
+    for (const key of keysOf(answer)) if (!expected.delete(key)) throw new Error('placeholder mismatch');
+    if (expected.size) throw new Error('lost placeholder');
+  }
+
   // Match the longest literal at each position. Repeated copies consume
   // distinct keys in source order, without rescanning the answer for each.
   function hide(source, answer) {
+    const keys = keysOf(source);
+    requirePlaceholders(keys.filter((key) => entries.get(key).hidden), answer);
     const copies = new Map();
-    for (const key of keysOf(source)) {
+    for (const key of keys) {
       const { literal, hidden } = entries.get(key);
       if (hidden) continue;
       if (!copies.has(literal)) copies.set(literal, []);
@@ -262,12 +272,8 @@ export function protect(text) {
       (/^\w/.test(literal) ? '(?<!\\w)' : '') + RegExp.escape(literal) + (/\w$/.test(literal) ? '(?!\\w)' : '')
     );
     for (const keys of copies.values()) keys.reverse();
-    // A visible literal must come back as text, never as a guessed key.
     const pattern = new RegExp(marker.source + '|' + patterns.join('|'), 'g');
-    return answer.replace(pattern, (match) => {
-      if (match.startsWith('⟦') && !entries.get(match)?.hidden) throw new Error('placeholder mismatch');
-      return copies.get(match)?.pop() ?? match;
-    });
+    return answer.replace(pattern, (match) => copies.get(match)?.pop() ?? match);
   }
 
   // Only hidden keys survive in a plain record. Bind those by position
@@ -288,11 +294,12 @@ export function protect(text) {
   function restore(value, { reference = masked, display = false } = {}) {
     const keys = keysOf(reference);
     if (keys.length !== originals.length) throw new Error('placeholder mismatch');
+    // Legacy keyed records stored every literal as a placeholder.
+    if (reference !== masked) requirePlaceholders(keys, value);
     const bound = new Map(keys.map((key, i) => {
       const { literal, expanded } = originals[i];
       return [key, value !== reference && expanded ? expanded : literal];
     }));
-    checkKeys(reference, value);
     return unmask(display ? adapt(value, reference, bound, display === 'plain') : value, bound);
   }
   const unmask = (value, bound) => value.replace(marker, (key) => bound.get(key) ?? key);
@@ -300,20 +307,6 @@ export function protect(text) {
     const literal = (key) => bound.get(key) ?? key;
     return repairEmphasis(separateLiterals(value, literal, plain), value === reference ? null : reference, literal);
   };
-  // An incomplete translation can lack keys, so it is shown without the checks.
-  function showPartial(value, display) {
-    const bound = new Map(originals.map(({ key, literal }) => [key, literal]));
-    return unmask(adapt(value, masked, bound, display === 'plain'), bound);
-  }
-
-  // Each literal must appear exactly once in the unit that owns it. Its key
-  // carries its identity, so natural word order is never an error.
-  function checkKeys(source, value) {
-    const expected = new Set(keysOf(source));
-    if (/[⟦⟧]/.test(value.replace(marker, ''))) throw new Error('lost placeholder');
-    for (const key of keysOf(value)) if (!expected.delete(key)) throw new Error('placeholder mismatch');
-    if (expected.size) throw new Error('lost placeholder');
-  }
 
   // Repair syntax that natural Chinese typography breaks. Never edit words.
   function tidy(source, value) {
@@ -327,26 +320,10 @@ export function protect(text) {
       );
     for (const [wide, marker] of [['＊＊', '**'], ['～～', '~~']])
       if (source.includes(marker)) text = text.replaceAll(wide, marker);
-    // Blank lines separate units, so a unit cannot gain one of its own.
-    const joined = /\n[ \t]*\r?\n/.test(source) ? text : text.replace(/\n[ \t]*(?:\r?\n[ \t]*)+/g, '\n');
-    return repairLines(source, joined);
+    return repairLines(source, text);
   }
 
-  // A link destination or code block in the wrong place would break rendering.
-  function checkPlacement(source, value) {
-    const inline = (text, key) => {
-      const at = text.indexOf(key);
-      const line = text.slice(text.lastIndexOf('\n', at - 1) + 1, at) + text.slice(at + key.length).split('\n', 1)[0];
-      return line.trim() !== '';
-    };
-    for (const key of keysOf(value)) {
-      const entry = entries.get(key);
-      if (entry?.link && !value.includes('](' + key + ')')) throw new Error('placeholder mismatch');
-      if (entry?.block && inline(value, key) && !inline(source, key)) throw new Error('placeholder mismatch');
-    }
-  }
-
-  return { masked, prose: withoutKeys(masked), show, hide, replay, restore, showPartial, originals, checkKeys, checkPlacement, tidy };
+  return { masked, prose: withoutKeys(masked), show, hide, replay, restore, originals, tidy };
 }
 
 // Suggestions and summaries need the prose alone, even for plain records.

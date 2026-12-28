@@ -6,7 +6,7 @@ import { protect, hasCredential, PartialDisplayError } from './protect.mjs';
 import { commandPrefix, splitEnvelope } from './envelope.mjs';
 import { splitCitations } from './citations.mjs';
 import { standalone, finalRequest } from './rules.mjs';
-import { splitUnits, needsTranslation, englishMessage, inspect, hideNumbers, pool } from './units.mjs';
+import { splitUnits, needsTranslation, englishMessage, untranslated, pool } from './units.mjs';
 import { languages } from './config.mjs';
 
 // The service answered, but this answer cannot be used. Another request may be.
@@ -56,7 +56,7 @@ async function readReply(response, observe) {
     !choice.message.content.trim()
   )
     throw new BadAnswer('incomplete translation');
-  return choice.message.content.trim();
+  return choice.message.content;
 }
 
 export function makeTranslator(settings, fetchImpl = fetch) {
@@ -90,7 +90,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       try {
         const content = await requestOnce(messages, options, kind, signal);
         outageUntil = 0;
-        return content;
+        return chat ? content : content.trim();
       } catch (error) {
         if (!chat || error instanceof BadAnswer) throw error;
         if (closing.signal.aborted || signal?.aborted) throw new TranslationUnavailable();
@@ -162,77 +162,43 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   }
   // Translate masked text unit by unit. Returns the masked translation of every
   // unit, or null for units without a usable one.
-  async function translateUnits(units, { inbound, lang, context, checks, signal, needed, streaming }) {
+  async function translateUnits(units, { inbound, lang, context, guard, signal, needed, streaming, fields }) {
     const kind = inbound ? 'input' : 'output';
     const pending = [...units.keys()].filter((i) => needed(units[i].core));
     const done = units.map((unit) => unit.core);
     for (const i of pending) done[i] = null;
-    const reasons = [];
-    let outage;
-    function rejected(reason, retry) {
-      if (!retry) reasons.push(reason);
-      try {
-        usage?.validation(settings.provider, kind, reason, retry);
-      } catch {
-        process.stderr.write('t3-agent-translate: could not record aggregate validation count.\n');
-      }
-    }
+    let outage, reason;
     const alone = (source) => [
       { role: 'system', content: standalone(lang) },
       { role: 'user', content: source },
     ];
-    // Throws when a key is lost, unknown or misplaced. Otherwise reports quality.
-    function examine(source, answer) {
-      const value = checks.tidy(source, answer);
-      checks.checkKeys(source, value);
-      checks.checkPlacement(source, value);
-      return { value, fault: inspect(source, value, { inbound, modelLanguage }) };
-    }
-    // Keeps the best usable answer so far, so a retry never makes it worse.
-    async function repair(source, best = null) {
-      for (const last of [false, true]) {
-        const hidden = last ? hideNumbers(source) : null;
-        let reason;
-        try {
-          const answer = await request(alone(hidden?.text ?? checks.show(source)), undefined, kind, signal);
-          const { value, fault } = examine(source, hidden ? hidden.show(answer) : checks.hide(source, answer));
-          if (!fault) return value;
-          reason = fault.reason;
-          if (fault.usable) {
-            // Twice the same names or code: there is nothing to translate.
-            if (value === source && best === source) return value;
-            best = value;
+    const direct = units.map((unit) => guard.show(unit.core));
+    // Keep raw answers for the next request. Only the local copy gets T3
+    // formatting and bindings for the literals that actually came back.
+    async function accept(i, core, answer) {
+      const read = (raw) => {
+        const value = guard.tidy(core, guard.hide(core, raw));
+        return { raw, value, language: untranslated(core, value, { inbound, modelLanguage }) };
+      };
+      try {
+        let best = read(answer);
+        if (best.language) {
+          try {
+            const retry = read(await request(alone(guard.show(core)), undefined, kind, signal));
+            if (!retry.language || best.language === 'blocked' ||
+                (!inbound && best.language === 'untranslated' && retry.language === 'partial')) best = retry;
+          } catch (error) {
+            if (best.language === 'blocked') throw error;
           }
-        } catch (error) {
-          if (error instanceof TranslationUnavailable) {
-            outage = error;
-            return best;
-          }
-          reason = error.message;
+          if (best.language === 'blocked') throw new BadAnswer('untranslated input');
         }
-        rejected(reason, !last || best !== null);
+        done[i] = best.value;
+        return best.raw;
+      } catch (error) {
+        if (error instanceof TranslationUnavailable) outage = error;
+        else reason = error.message;
       }
-      if (best !== null) return best;
-      // Isolate the part at fault: first its line, then the prose between two
-      // keys. Prose without a key cannot lose one.
-      const lines = source.split(/(\n)/);
-      const parts = lines.length > 1 ? lines : source.split(/(⟦[^⟦⟧\n]*⟧)/);
-      if (parts.length < 2) return null;
-      const fixed = parts.slice();
-      let whole = true;
-      await pool([...parts.keys()], 4, async (i) => {
-        const core = parts[i].trim();
-        if (!core || !needsTranslation(core, inbound, modelLanguage)) return;
-        const value = outage ? null : await repair(core);
-        if (value === null) whole = false;
-        else fixed[i] = parts[i].replace(core, () => value);
-      });
-      if (whole) return fixed.join('');
-      partial.set(source, fixed.join(''));
-      return null;
     }
-    const partial = new Map();
-    const direct = units.map((unit) => checks.show(unit.core));
     const batches = [];
     let size = Infinity;
     for (const i of pending) {
@@ -243,48 +209,72 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       batches.at(-1).push(i);
       size += direct[i].length + 2;
     }
-    const failed = [];
-    const accepted = new Map();
+    const exchanges = [];
+    const workers = streaming || batches.length === 1 ? 4 : 1;
     const earlier = [];
-    await pool(batches, streaming ? 1 : 4, async (batch) => {
+    await pool(batches, streaming ? 1 : 4, async (batch, index) => {
       signal?.throwIfAborted();
       const source = batch.map((i) => direct[i]).join('\n\n');
+      const messages = context ? context(source, earlier) : alone(source);
+      let answer;
       try {
-        const messages = context ? context(source, earlier) : alone(source);
-        const answer = await request(messages, undefined, kind, signal);
-        const parts = batch.length === 1 ? [answer] : answer.split(/\r?\n[ \t]*(?:\r?\n[ \t]*)+/);
-        if (parts.length !== batch.length) throw new BadAnswer('layout mismatch');
-        for (const [n, i] of batch.entries()) {
-          try {
-            const { core } = units[i];
-            const { value, fault } = examine(core, checks.hide(core, parts[n]));
-            if (!fault) {
-              done[i] = value;
-              continue;
-            }
-            rejected(fault.reason, true);
-            failed.push([i, fault.usable ? value : null]);
-          } catch (error) {
-            rejected(error.message, true);
-            failed.push([i, null]);
-          }
-        }
-        if (streaming && batch.every((i) => done[i] !== null) && !hasCredential(answer)) {
-          accepted.set(batch, answer);
-          earlier.push(messages.at(-1), { role: 'assistant', content: answer });
-        }
+        answer = await request(messages, undefined, kind, signal);
       } catch (error) {
-        if (error instanceof TranslationUnavailable) outage = error;
-        else {
-          rejected(error.message, true);
-          failed.push(...batch.map((i) => [i, null]));
+        if (error instanceof TranslationUnavailable) {
+          outage = error;
+          return;
+        }
+        reason = error.message;
+        if (batch.length === 1 || reason !== 'refused by service') return;
+      }
+      // Retain the exact separators, even CRLF and spaces, in the prefix.
+      const adjacent = !fields && batch.at(-1) - batch[0] + 1 === batch.length;
+      let parts = batch.length === 1 ? [answer] : answer?.split(/(\r?\n[ \t]*(?:\r?\n[ \t]*)+)/);
+      // Single-line labels or paragraphs separated by local code can also
+      // be aligned when the translator left one newline between each.
+      if (batch.length > 1 && answer && !adjacent && parts.length === 1 && batch.every((i) => !direct[i].includes('\n')))
+        parts = answer.split(/(\r?\n)/);
+      if (parts?.length === batch.length * 2 - 1 && parts[0].trim() && parts.at(-1).trim()) {
+        await pool(batch, workers, async (i, n) => {
+          parts[n * 2] = await accept(i, units[i].core, parts[n * 2]);
+        });
+        exchanges[index] = [[source, parts.join('')]];
+      } else if (answer && adjacent) {
+        // Adjacent prose can be shown as a single translation. Keep only
+        // the whitespace outside it, without guessing new break positions.
+        const first = batch[0];
+        const core = batch.map((i) => units[i].core).join('\n\n');
+        const raw = await accept(first, core, answer);
+        if (raw === undefined) return;
+        units[first].after = units[batch.at(-1)].after;
+        for (const i of batch.slice(1)) {
+          units[i].before = units[i].after = '';
+          done[i] = '';
+        }
+        exchanges[index] = [[source, raw]];
+      } else {
+        // A local block, untranslated paragraph or form field needs an
+        // unambiguous boundary. Request each unit separately just once.
+        const singles = [];
+        exchanges[index] = singles;
+        await pool(batch, workers, async (i, n) => {
+          try {
+            const raw = await request(alone(direct[i]), undefined, kind, signal);
+            singles[n] = [direct[i], await accept(i, units[i].core, raw)];
+          } catch (error) {
+            if (error instanceof TranslationUnavailable) outage = error;
+            else reason = error.message;
+          }
+        });
+      }
+      if (streaming && batch.every((i) => done[i] !== null)) {
+        for (const [source, raw] of exchanges[index]) {
+          if (!hasCredential(raw))
+            earlier.push({ role: 'user', content: finalRequest(lang, source) }, { role: 'assistant', content: raw });
         }
       }
     });
-    await pool(failed, 4, async ([i, best]) => {
-      done[i] = outage ? best : await repair(units[i].core, best);
-    });
-    return { done, outage, reason: reasons.at(-1), partial, attempted: pending.length, batches, direct, accepted };
+    return { done, outage, reason, attempted: pending.length, sent: exchanges.flat() };
   }
 
   async function run(text, dir, tx, meta = {}) {
@@ -309,8 +299,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       return head + cited.render(values) + (await run(cited.tail, dir, tx, meta));
     }
     const guard = protect(text);
-    const { masked, prose, show, restore, showPartial, originals } = guard;
-    if (!/\p{L}/u.test(prose)) return text;
+    const { masked, prose, show, restore, originals } = guard;
     const lang = inbound ? languages[modelLanguage] : 'Simplified Chinese';
     const format = (value) =>
       masked.slice(0, masked.length - masked.trimStart().length) + value + masked.slice(masked.trimEnd().length);
@@ -334,7 +323,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
           // Ignore corrupt or incompatible local entries.
         }
       }
-      const reverseOf = (p) => p.reverse === forward || p.reverse === hash;
+      const reverseOf = (p) => p.reverse === 'plain-v4:' + hash || p.reverse === hash;
       const exact = (p) => p.hash === forward || p.hash === 'keyed-v3:' + hash || reverseOf(p);
       const pairs = tx.state.archive.concat(tx.state.pairs);
       const match =
@@ -345,7 +334,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         const reference = reverse ? match.target : match.source;
         const template = reverse ? match.source : match.target;
         try {
-          if (match.hash.startsWith('plain-v4:'))
+          if (!match.hash.startsWith('keyed-v3:'))
             return format(restore(guard.replay(reference, template), { display: !reverse && display }));
           return format(restore(template, { reference, display: !reverse && display }));
         } catch {
@@ -354,6 +343,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         }
       }
     }
+    if (!/\p{L}/u.test(prose)) return text;
     const live = tx && !meta.replay;
     const blocks = new Set(originals.filter((entry) => entry.block).map((entry) => entry.key));
     const units = splitUnits(masked.trim(), undefined, blocks);
@@ -383,11 +373,12 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       const history = prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
       context = (part, earlier) => [...history, ...earlier, { role: 'user', content: finalRequest(lang, part) }];
     }
-    const { done, outage, reason, partial, attempted, batches, direct, accepted } = await translateUnits(units, {
+    const { done, outage, reason, attempted, sent } = await translateUnits(units, {
       inbound,
       lang,
       context,
-      checks: guard,
+      guard,
+      fields: meta.fields,
       streaming: !inbound && !!meta.signal,
       signal: meta.signal,
       needed,
@@ -397,20 +388,15 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const join = (values) => units.map((unit, i) => unit.before + values[i] + unit.after).join('');
     if (missing) {
       if (outage && (inbound || missing === attempted)) throw outage;
-      if (inbound || (missing === attempted && !partial.size)) throw new Error(reason ?? 'incomplete translation');
-      const visible = join(done.map((value, i) => value ?? partial.get(units[i].core) ?? units[i].core));
-      throw new PartialDisplayError(format(showPartial(visible, display)), outage?.reason);
+      if (inbound || missing === attempted) throw new Error(reason ?? 'incomplete translation');
+      const visible = join(done.map((value, i) => value ?? units[i].core));
+      throw new PartialDisplayError(format(restore(visible, { display })), outage?.reason);
     }
     const result = join(done);
     const translated = restore(result);
     // Do not retain credential-shaped text introduced by the translator.
-    if (tx && !hasCredential(result)) {
-      const answers = done.map(show);
-      const target = join(answers);
-      const sent = batches.map((batch) => [
-        batch.map((i) => direct[i]).join('\n\n'),
-        accepted.get(batch) ?? batch.map((i) => answers[i]).join('\n\n'),
-      ]);
+    if (tx && !hasCredential(result) && !sent.some(([, raw]) => hasCredential(raw))) {
+      const target = show(result);
       const record = {
         source,
         role,
@@ -445,13 +431,17 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     });
     if (short.length > 1) {
       try {
-        const joined = await run(short.map((i) => slots[i].text.trim()).join('\n\n'), dir, tx, meta);
+        const joined = await run(short.map((i) => slots[i].text.trim()).join('\n\n'), dir, tx, { ...meta, fields: true });
         const parts = joined.split('\n\n');
-        if (parts.length !== short.length) throw new BadAnswer('layout mismatch');
-        short.forEach((i, n) => (values[i] = slots[i].text.replace(slots[i].text.trim(), () => parts[n])));
-        short.length = 0;
+        if (parts.length === short.length) {
+          short.forEach((i, n) => (values[i] = slots[i].text.replace(slots[i].text.trim(), () => parts[n])));
+          short.length = 0;
+        }
       } catch (error) {
-        if (error instanceof TranslationUnavailable) throw error;
+        // Only an ambiguous split needs individual requests. A failed
+        // language retry or missing credential must not start another round.
+        if (short.some((i) => slots[i].own) || error instanceof TranslationUnavailable) throw error;
+        short.length = 0;
       }
     }
     await pool([...short, ...long], 4, one);

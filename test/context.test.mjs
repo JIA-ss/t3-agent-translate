@@ -183,7 +183,7 @@ test('an invalid translation is retried without history, never transmitted as so
   assert.doesNotMatch(JSON.stringify(a.calls[3]), /中文未翻译/);
   const b = fixture({}, () => '错误');
   await assert.rejects(b.translate('检查', 'in', yes));
-  assert.equal(b.calls.length, 3);
+  assert.equal(b.calls.length, 2);
 });
 
 test('a reply repaired without context extends its original request after reopening', async (t) => {
@@ -638,4 +638,81 @@ test('credentials stay out of direct requests, subsequent prefixes and persisten
     assert.match(sent, /src\/main\.js .*⟦/);
     extendsRequest(calls[i], sent.replace('检查', 'Check'), calls[i + 1]);
   }
+});
+
+test('raw answers extend the prefix across formatting, batch mismatch and changed literals after restart', async (t) => {
+  const { stateDir } = await storage(t);
+  const cases = [
+    ['in', '检查 /tmp/old.js 和 125 项', 'Check 205 items.'],
+    ['in', '检查', 'Check /tmp/new.js'],
+    ['out', 'See [here](https://old.example).\nSee 123.', '查看 [这里](https://new.example)。'],
+    ['out', 'First\n\nSecond', '  合为一段。  ', '合为一段。'],
+    ['out', '1. First `a`\n\nLast', '４． 第一项\r\n \r\n最后一项', '1. 第一项\n\n最后一项'],
+  ];
+  const a = fixture({ stateDir }, () => cases[a.calls.length - 1][2]);
+  for (const [i, [dir, source, raw, display = raw]] of cases.entries()) {
+    assert.equal(await a.translate(source, dir, { ...yes, eventId: 'case' + i }), display);
+    assert.equal(a.calls.length, i + 1);
+    if (i) extendsRequest(a.calls[i - 1], cases[i - 1][2], a.calls[i]);
+  }
+  a.translate.close();
+  const b = fixture({ stateDir });
+  for (const [i, [dir, source, raw, display = raw]] of cases.entries()) {
+    const meta = { ...yes, replay: true, eventId: 'case' + i };
+    assert.equal(await b.translate(source, dir, meta), display);
+    if (dir === 'in') assert.equal(await b.translate(display, 'out', meta), source);
+  }
+  assert.equal(b.calls.length, 0);
+  await b.translate('运行', 'in', yes);
+  extendsRequest(a.calls.at(-1), cases.at(-1)[2], b.calls[0]);
+  b.translate.close();
+});
+
+test('v0.6.0 plain records keep their old placeholders and raw request prefix on resume', async (t) => {
+  const { stateDir } = await storage(t);
+  const settings = translatorSettings({ baseUrl: 'http://localhost:10000/v1', model: 'fake', context: { stateDir } }, '');
+  const old = createHistory({ ...settings, provider: 'codex' });
+  const text = 'Check /tmp/old.js\n```js\nprivate()\n```\nContinue';
+  const display = text.replace('Check', '检查').replace('Continue', '继续');
+  const sent = ['Check /tmp/old.js\n\nContinue', '检查 /tmp/old.js\n\n继续'];
+  await old.use(yes.sessionId, (tx) => {
+    tx.state.pairs.push({
+      role: 'assistant', hash: 'plain-v4:' + digest('out\0' + text), event: null, reverse: null,
+      source: 'Check /tmp/old.js\n⟦1234567890_1⟧\nContinue',
+      target: '检查 /tmp/old.js\n⟦1234567890_1⟧\n继续', sent: [sent],
+    });
+    tx.dirty = true;
+  });
+  old.close();
+  const a = fixture({ stateDir }, () => '新版译文。');
+  assert.equal(await a.translate(text, 'out', { ...yes, replay: true }), display);
+  assert.equal(await a.translate('See /tmp/new.js', 'out', yes), '新版译文。');
+  assert.equal(a.calls.length, 1);
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), exchange(...sent, 'Simplified Chinese'));
+  a.translate.close();
+});
+
+test('failed credential bindings enter neither history nor subsequent requests', async () => {
+  const token = 'sk-' + 'x'.repeat(32);
+  const a = fixture({}, ({ last, basic }) => last.includes('⟦') ? 'Check' : basic);
+  await a.translate('运行', 'in', yes);
+  await assert.rejects(a.translate('检查 ' + token, 'in', yes), /placeholder/);
+  await a.translate('Ready', 'out', yes);
+  assert.equal(a.calls.length, 3);
+  extendsRequest(a.calls[0], 'Run', a.calls[1]);
+  extendsRequest(a.calls[0], 'Run', a.calls[2]);
+  assert.doesNotMatch(JSON.stringify(a.calls), /xxxxxxxx/);
+  a.translate.close();
+});
+
+test('streamed batches and subsequent requests share the same raw answers', async () => {
+  const answer = '  合并的第一段。  ';
+  const a = fixture({}, ({ last }) => last.endsWith('25') ? '第二段。' : answer);
+  const source = Array.from({ length: 25 }, (_, i) => 'Check /tmp/file.js ' + (i + 1)).join('\n\n');
+  assert.equal(await a.translate(source, 'out', { ...yes, signal: new AbortController().signal }), '合并的第一段。\n\n第二段。');
+  await a.translate('Final answer', 'out', yes);
+  assert.equal(a.calls.length, 3);
+  extendsRequest(a.calls[0], answer, a.calls[1]);
+  extendsRequest(a.calls[1], '第二段。', a.calls[2]);
+  a.translate.close();
 });

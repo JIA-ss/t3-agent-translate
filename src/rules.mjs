@@ -1,5 +1,4 @@
 // The one rule set the translator receives, whichever way a request is built.
-// Masking and the checks in units.mjs enforce what a model may still forget.
 const rules = [
   'Rules:',
   '1. Translate all prose, including headings, list items, table cells, captions, single words and sentence fragments. Keep text already in the target language as it is. Keep only names of products, people, models, commands and identifiers, and literally quoted interface text.',

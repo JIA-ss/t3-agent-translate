@@ -361,7 +361,7 @@ test('handles malformed partial usage where cache hits appear without prompt_tok
   assert.equal(unpaired.rows[0].tokens.unsplitPrompt, 100);
 });
 
-test('usage initialization, recording and validation faults cannot stop a turn', async (t) => {
+test('usage initialization and recording faults cannot stop a turn', async (t) => {
   const dir = await tempDir(t);
   const file = join(dir, 'regular-file');
   await writeFile(file, 'unavailable');
@@ -375,7 +375,7 @@ test('usage initialization, recording and validation faults cannot stop a turn',
     if (usageDir === dir) {
       const db = new DatabaseSync(join(dir, 'usage.sqlite'));
       try {
-        db.exec('DROP TABLE validation; DROP TABLE usage;');
+        db.exec('DROP TABLE usage;');
       } finally {
         db.close();
       }
@@ -386,4 +386,24 @@ test('usage initialization, recording and validation faults cannot stop a turn',
     assert.equal(output.result, '已完成');
     assert.equal(calls, 3);
   }
+});
+
+test('old validation aggregates remain readable without recording new ones', async (t) => {
+  const dir = await tempDir(t);
+  openUsage(dir).close();
+  const db = new DatabaseSync(join(dir, 'usage.sqlite'));
+  try {
+    db.exec(`CREATE TABLE validation(day,provider,kind,reason,action,count);
+      INSERT INTO validation VALUES ('2026-12-27','codex','input','number_mismatch','retry',3)`);
+  } finally {
+    db.close();
+  }
+  const store = openUsage(dir);
+  store.record({ provider: 'codex', kind: 'input', ok: true });
+  store.close();
+  const report = usageReport(dir);
+  assert.equal(report.totals.requests, 1);
+  assert.deepEqual(report.validation.map((row) => ({ ...row })), [
+    { day: '2026-12-27', provider: 'codex', kind: 'input', reason: 'number_mismatch', action: 'retry', count: 3 },
+  ]);
 });

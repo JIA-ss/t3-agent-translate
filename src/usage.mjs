@@ -6,17 +6,6 @@ const filename = 'usage.sqlite';
 const providers = new Set(['codex', 'antigravity', 'claude']);
 // Keep the historical verify category readable for pre-0.4.4 ledgers.
 const kinds = new Set(['input', 'output', 'verify', 'summary', 'suggestion']);
-const validationReasons = new Map([
-  ['placeholder mismatch', 'placeholder_mismatch'],
-  ['lost placeholder', 'lost_placeholder'],
-  ['untranslated reply', 'untranslated'],
-  ['untranslated input', 'untranslated'],
-  ['unsafe output', 'unsafe_output'],
-  ['unsafe translation', 'unsafe_output'],
-  ['incomplete translation', 'incomplete'],
-  ['number mismatch', 'number_mismatch'],
-  ['layout mismatch', 'layout_mismatch'],
-]);
 const safeCurrency = /^[a-z]{3,8}$/i;
 const numericFields = [
   'requests',
@@ -52,15 +41,6 @@ const schema = `
     unsplit_prompt_tokens INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, provider, kind)
   );
-  CREATE TABLE IF NOT EXISTS validation (
-    day TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    reason TEXT NOT NULL,
-    action TEXT NOT NULL,
-    count INTEGER NOT NULL,
-    PRIMARY KEY (day, provider, kind, reason, action)
-  )
 `;
 
 const upsertSql = `
@@ -296,20 +276,8 @@ export function openUsage(dir) {
   db.exec('PRAGMA busy_timeout=250; PRAGMA secure_delete=ON;');
   db.exec(schema);
   const upsert = db.prepare(upsertSql);
-  const rejection = db.prepare(`INSERT INTO validation (day,provider,kind,reason,action,count)
-    VALUES (?,?,?,?,?,1) ON CONFLICT(day,provider,kind,reason,action) DO UPDATE SET count=count+1`);
   let closed = false;
   return {
-    validation(provider, kind, reason, retry) {
-      if (closed) throw Error('Usage store is closed');
-      rejection.run(
-        new Date().toISOString().slice(0, 10),
-        providers.has(provider) ? provider : 'unknown',
-        kind === 'input' || kind === 'output' ? kind : 'other',
-        validationReasons.get(reason) ?? 'other',
-        retry ? 'retry' : 'blocked'
-      );
-    },
     record(entry) {
       if (closed) throw Error('Usage store is closed');
       const { provider, kind, ok, elapsedMs, usage } = entry ?? {};
