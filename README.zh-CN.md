@@ -24,10 +24,10 @@
 插件运行在 [T3 Code](https://t3.codes) 所在的电脑上。你可以沿用现有的登录和 CLI，选择本地或云端翻译服务。输入可以混用多种语言。智能体默认用英文工作，另支持日、韩、德、法、西、葡、俄七种语言。回复统一显示为简体中文。
 
 <p align="center">
-  <a href="https://jia-ss.github.io/t3-agent-translate/#demo"><img src="docs/assets/demo-zh.webp" width="100%" alt="左边是 T3 里的中文对话，右边是 Codex 排查并修复舍入错误时收到和写出的英文原文"></a>
+  <a href="https://jia-ss.github.io/t3-agent-translate/#demo"><img src="docs/assets/demo-zh.webp" width="100%" alt="Codex 用英文解释舍入错误时，左侧陆续显示对应的中文译文。"></a>
 </p>
 
-左边是你在 T3 里看到的中文，右边是 Codex 收到和写出的英文原文。文字取自 T3 Code、插件和 Codex 的一次真实对话，回放时缩短了等待。示例项目是虚构的。
+文字取自插件和 Codex 的一次真实对话，回放时缩短了等待。示例项目是虚构的。智能体还在写，译文就已经陆续出现。
 
 > [!IMPORTANT]
 > **送翻译的聊天正文会全部发给翻译服务，包括密钥、密码和代码块。** 开启磁盘历史后，这些文字也会以明文保存在本机。内嵌二进制媒体不发给翻译服务。启用上下文后，还可能发送历史原文和摘要。请勿粘贴真实密钥。[查看行为和限制](#行为和限制)

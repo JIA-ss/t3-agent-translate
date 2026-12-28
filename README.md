@@ -24,10 +24,10 @@
 The wrapper runs on your [T3 Code](https://t3.codes) host. Keep your CLI and sign-in, then choose a local or hosted translator. English is the default agent language. Japanese, Korean, German, French, Spanish, Portuguese and Russian are also available. Display text stays in Simplified Chinese.
 
 <p align="center">
-  <a href="https://jia-ss.github.io/t3-agent-translate/en.html#demo"><img src="docs/assets/demo-en.webp" width="100%" alt="Chinese chat in T3 alongside the English requests Codex receives and the replies it writes while fixing a rounding error"></a>
+  <a href="https://jia-ss.github.io/t3-agent-translate/en.html#demo"><img src="docs/assets/demo-en.webp" width="100%" alt="Chinese translations appear alongside the English reply as Codex explains a rounding error."></a>
 </p>
 
-This replay pairs the Chinese chat in T3 with the English messages Codex received and wrote. The text comes from a real conversation using the plugin on a fictional project. Waiting times are shortened.
+Texts from a real conversation through the plugin with Codex, replayed here with shorter waits. The sample project is made up. Replies are translated while the agent is still writing.
 
 > [!IMPORTANT]
 > **Everything in the chat text you send for translation reaches the translation service, including keys, passwords and code blocks.** Enabling disk history also saves that text locally in plaintext. Embedded binary media stays local to the wrapper during translation. Earlier messages and summaries may be included when context is on. Keep secrets out of chat. [Read the limitations](#security-and-limitations).

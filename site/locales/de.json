@@ -25,7 +25,7 @@
     "pause": "Demo pausieren",
     "in": "Erhalten",
     "out": "Geschrieben",
-    "note": "Hier siehst du die Texte eines echten Gesprächs mit T3 Code, dem Plugin und Codex. Für die Wiedergabe haben wir die Wartezeiten verkürzt. Das Beispielprojekt ist erfunden."
+    "note": "Die Texte stammen aus einem echten Gespräch mit Codex über das Plugin. Für die Wiedergabe haben wir die Wartezeiten verkürzt. Das Beispielprojekt ist erfunden. Die Antwort wird übersetzt, während der Agent noch schreibt."
   },
   "phone": {
     "title": "Auch am Handy auf Chinesisch",
@@ -35,13 +35,11 @@
   },
   "privacy": {
     "title": "Was der Übersetzer erhält",
-    "lead": "Chattext geht unverändert an den Übersetzer deiner Wahl. Danach prüft das Plugin, ob Code, Pfade und Links gleich geblieben sind. Codeblöcke werden nicht gesendet, erkannte Schlüssel vorher verdeckt. Nicht jeder Schlüssel wird erkannt. Nutze für Vertrauliches eine lokale Übersetzung.",
+    "lead": "Chattext geht unverändert an den Übersetzer deiner Wahl, auch Codeblöcke und Schlüssel. Die Übersetzung geht direkt an den Agenten. Das Plugin prüft und blockiert nichts. Nutze für Schlüssel und Vertrauliches eine lokale Übersetzung.",
     "steps": ["Du tippst", "Übersetzer erhält", "Agent erhält"],
     "table": ["Inhalt", "Übersetzer", "Agent"],
     "rows": [
-      ["Chattext samt Code, Pfaden und Links im Satz", "Original", "Übersetzung"],
-      ["Codeblöcke", "Nie gesendet", "Unverändert"],
-      ["Erkannte Schlüssel", "Platzhalter", "Original"],
+      ["Chattext samt Code, Pfaden, Links und Schlüsseln", "Original", "Übersetzung"],
       ["Befehle, Tool-Aufrufe, Freigaben", "Nie gesendet", "Unverändert"],
       ["Anhänge, Bilder, Tool-Ausgaben", "Nie gesendet", "Unverändert"]
     ],
@@ -66,7 +64,7 @@
     "items": [
       ["Kann ich in einer anderen Sprache als Chinesisch schreiben?", "Ja. Schreib in einer beliebigen Sprache, der Agent erhält den Text in seiner Arbeitssprache, standardmäßig Englisch. Antworten erscheinen derzeit immer auf vereinfachtem Chinesisch."],
       ["Ändern sich Anmeldung, Rechte oder Freigaben?", "Nein. Anmeldung, Modell, Abrechnung, Tools und Freigaben bleiben bei deiner CLI. Das Plugin übersetzt nur Chattext. Es prüft keine Inhalte und bewertet keine Rechte."],
-      ["Was passiert, wenn eine Übersetzung scheitert?", "Kann deine Nachricht nicht übersetzt werden, bleibt sie für einen neuen Versuch in T3 und nichts Unübersetztes erreicht das Modell. Kann eine Antwort nicht übersetzt werden, siehst du das Original. Die Aufgabe kann schon ausgeführt sein, du musst sie nicht erneut senden."],
+      ["Was passiert, wenn eine Übersetzung scheitert?", "Kann deine Nachricht nicht übersetzt werden, bleibt sie für einen neuen Versuch in T3 und geht nicht an das Modell. Kann eine Antwort nicht übersetzt werden, siehst du das Original. Die Aufgabe kann schon ausgeführt sein, du musst sie nicht erneut senden."],
       ["Wie entferne ich es?", "Setze den Befehl in den Provider-Einstellungen von T3 auf die ursprüngliche CLI zurück. Frühere Chats bleiben unverändert."]
     ]
   },

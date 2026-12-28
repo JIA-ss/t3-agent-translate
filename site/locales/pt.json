@@ -25,7 +25,7 @@
     "pause": "Pausar demo",
     "in": "Recebido",
     "out": "Escrito",
-    "note": "Os textos são de uma conversa real com o T3 Code, o plugin e o Codex. Encurtamos as esperas nesta reprodução. O projeto de exemplo é fictício."
+    "note": "Os textos são de uma conversa real com o Codex por meio do plugin. Encurtamos as esperas nesta reprodução. O projeto de exemplo é fictício. A resposta é traduzida enquanto o agente ainda está escrevendo."
   },
   "phone": {
     "title": "Em chinês também no celular",
@@ -35,13 +35,11 @@
   },
   "privacy": {
     "title": "O que o tradutor recebe",
-    "lead": "O texto da conversa vai como está para o tradutor que você escolher. Depois, o plugin confere se código, caminhos e links voltaram iguais. Blocos de código não são enviados e as chaves reconhecidas são ocultadas antes. Nem toda chave é reconhecida: para trabalho confidencial, use um tradutor local.",
+    "lead": "O texto da conversa vai como está para o tradutor que você escolher, incluindo blocos de código e chaves. A tradução vai direto para o agente. O plugin não verifica nem bloqueia nada. Para chaves ou trabalho confidencial, use um tradutor local.",
     "steps": ["Você digita", "O tradutor recebe", "O agente recebe"],
     "table": ["Conteúdo", "Tradutor", "Agente"],
     "rows": [
-      ["Texto com código, caminhos e links na frase", "Original", "Tradução"],
-      ["Blocos de código", "Nunca enviado", "Sem alteração"],
-      ["Chaves reconhecidas", "Marcador", "Original"],
+      ["Texto com código, caminhos, links e chaves", "Original", "Tradução"],
       ["Comandos, ferramentas, aprovações", "Nunca enviado", "Sem alteração"],
       ["Anexos, imagens, resultados", "Nunca enviado", "Sem alteração"]
     ],
@@ -66,7 +64,7 @@
     "items": [
       ["Posso escrever em outro idioma além do chinês?", "Sim. Escreva em qualquer idioma e o agente recebe o texto no idioma de trabalho dele, inglês por padrão. Por enquanto, as respostas aparecem sempre em chinês simplificado."],
       ["O login, as permissões ou as aprovações mudam?", "Não. Sua CLI continua cuidando do login, do modelo, da cobrança, das ferramentas e das aprovações. O plugin só traduz a conversa. Ele não avalia o conteúdo nem decide permissões."],
-      ["E se uma tradução falhar?", "Se a sua mensagem não puder ser traduzida, ela fica no T3 para você tentar de novo e nada sem tradução chega ao modelo. Se uma resposta não puder ser traduzida, você vê o original. A tarefa pode já ter sido executada, então não é preciso enviá-la outra vez."],
+      ["E se uma tradução falhar?", "Se a sua mensagem não puder ser traduzida, ela fica no T3 para você tentar de novo e não é enviada ao modelo. Se uma resposta não puder ser traduzida, você vê o original. A tarefa pode já ter sido executada, então não é preciso enviá-la outra vez."],
       ["Como remover?", "Nas configurações de provedores do T3, volte o comando para a CLI original. As conversas antigas não mudam."]
     ]
   },

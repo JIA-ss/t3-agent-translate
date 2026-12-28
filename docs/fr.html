@@ -83,11 +83,11 @@
             </button>
           </div>
           <ol class="pair">
-            <li class="exchange in">
+            <li class="exchange in" data-times="250 3540 4387.5">
               <div class="machine cream">
                 <h3><i></i>Ce que vous voyez dans T3</h3>
                 <div class="tube">
-                  <div class="message" lang="zh-CN"><p>只检查 <code>src/price.ts</code>，找出打折后金额不对的原因。先不要修改文件。</p></div>
+                  <div class="message" lang="zh-CN"><p>只看 <code>src/price.ts</code>，先别改。折后金额为什么不对？分三小段讲原因、例子和改法。</p></div>
                   <div class="composer" aria-hidden="true" lang="zh-CN">
                     <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
                   </div>
@@ -99,17 +99,34 @@
               </div>
               <div class="machine blue">
                 <h3><i></i>Du côté de l’agent</h3>
-                <div class="tube">
-                  <b>Reçu</b>
-                  <div class="message" lang="en"><p>Only check <code>src/price.ts</code> and find out why the amount after the discount is wrong. Do not modify any files yet.</p></div>
+                <div class="tube"><b>Reçu</b>
+                  <div class="message" lang="en"><p>Only look at <code>src/price.ts</code>, don't change anything yet. Why is the discounted amount incorrect? Explain the reason, an example, and the fix in three short paragraphs.</p></div>
                 </div>
               </div>
             </li>
-            <li class="exchange out">
+            <li class="exchange out" data-times="5688 6864 9869">
               <div class="machine cream">
                 <h3><i></i>Ce que vous voyez dans T3</h3>
                 <div class="tube">
-                  <div class="message" lang="zh-CN"><ul><li><strong>原因：</strong> <code>discountedTotal</code> 先将折后单价四舍五入，再乘以数量，导致每个单位都丢失了不足一分的小数额。</li><li><strong>示例：</strong> <code>1998 × 85% = 1698.3</code>；四舍五入到 <code>1698</code> 再乘以 <code>3</code> 后得到 <code>5094</code> 分，而只在行总额上四舍五入一次时，预期得到 <code>5095</code> 分。</li></ul></div>
+                  <div class="message" lang="zh-CN" data-steps="[[8924,3],[9092,6],[9285,8],[9450,11],[9612,13],[9777,16],[9869,31]]"><p>金额不对，是因为代码先把每个折扣后的单价四舍五入，再乘以数量。</p></div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>Du côté de l’agent</h3>
+                <div class="tube"><b>Écrit</b>
+                  <div class="message" lang="en" data-steps="[[5688,3],[5691,10],[6122,13],[6125,31],[6128,36],[6448,43],[6451,64],[6455,86],[6458,90],[6864,100]]"><p>The amount is wrong because the code rounds each discounted unit before multiplying by the quantity.</p></div>
+                </div>
+              </div>
+            </li>
+            <li class="exchange out" data-times="6867 8509 11178">
+              <div class="machine cream">
+                <h3><i></i>Ce que vous voyez dans T3</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN" data-steps="[[11178,60]]"><p>对于 3 件单价为 1698.3 分的商品，先四舍五入得到每件 1698 分，总计 5094 分，而不是 5095 分。</p></div>
                 </div>
               </div>
               <div class="wire" aria-hidden="true">
@@ -119,12 +136,29 @@
               <div class="machine blue">
                 <h3><i></i>Du côté de l’agent</h3>
                 <div class="tube">
-                  <b>Écrit</b>
-                  <div class="message" lang="en"><ul><li><strong>Cause:</strong> <code>discountedTotal</code> rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.</li><li><strong>Example:</strong> <code>1998 × 85% = 1698.3</code>; rounding to <code>1698</code> then multiplying by <code>3</code> gives <code>5094</code> cents, versus expected <code>5095</code> when rounding the line total once.</li></ul></div>
+                  <div class="message" lang="en" data-steps="[[6867,11],[7301,14],[7304,19],[7307,32],[7700,33],[7704,55],[7707,58],[8106,59],[8109,74],[8113,89],[8502,95],[8506,110],[8509,112]]"><p>For 3 items at 1698.3 cents each, rounding first gives 1698 cents per item, totaling 5094 cents instead of 5095.</p></div>
                 </div>
               </div>
             </li>
-            <li class="exchange in">
+            <li class="exchange out" data-times="8848 9723 12478">
+              <div class="machine cream">
+                <h3><i></i>Ce que vous voyez dans T3</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN" data-steps="[[12478,38]]"><p>折扣后的单价不做四舍五入，先乘以数量，最后将总价一次性四舍五入到最接近的分。</p></div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>Du côté de l’agent</h3>
+                <div class="tube">
+                  <div class="message" lang="en" data-steps="[[8848,4],[8851,24],[8854,27],[9285,34],[9289,62],[9701,68],[9704,98],[9707,103],[9723,104]]"><p>Keep the discounted unit unrounded, multiply by quantity, then round the total once to the nearest cent.</p></div>
+                </div>
+              </div>
+            </li>
+            <li class="exchange in" data-times="13578 14658 15312">
               <div class="machine cream">
                 <h3><i></i>Ce que vous voyez dans T3</h3>
                 <div class="tube">
@@ -140,17 +174,16 @@
               </div>
               <div class="machine blue">
                 <h3><i></i>Du côté de l’agent</h3>
-                <div class="tube">
-                  <b>Reçu</b>
+                <div class="tube"><b>Reçu</b>
                   <div class="message" lang="en"><p>Fix it, then run the tests.</p></div>
                 </div>
               </div>
             </li>
-            <li class="exchange out">
+            <li class="exchange out" data-times="16612 17389 20613">
               <div class="machine cream">
                 <h3><i></i>Ce que vous voyez dans T3</h3>
                 <div class="tube">
-                  <div class="message" lang="zh-CN"><ul><li><strong>修复：</strong> 在乘以数量之后，对折后的行总额进行一次性四舍五入。</li><li><strong>测试：</strong> <code>node --test</code> 已通过；3 个测试，0 个失败。</li></ul></div>
+                  <div class="message" lang="zh-CN" data-steps="[[20613,33]]"><p>已修复折扣总价的计算，改为乘以数量后再四舍五入；全部三个测试通过。</p></div>
                   <div class="composer" aria-hidden="true" lang="zh-CN">
                     <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
                   </div>
@@ -162,14 +195,13 @@
               </div>
               <div class="machine blue">
                 <h3><i></i>Du côté de l’agent</h3>
-                <div class="tube">
-                  <b>Écrit</b>
-                  <div class="message" lang="en"><ul><li><strong>Fix:</strong> Round the discounted line total once after multiplying by quantity.</li><li><strong>Tests:</strong> <code>node --test</code> passed; 3 tests, 0 failures.</li></ul></div>
+                <div class="tube"><b>Écrit</b>
+                  <div class="message" lang="en" data-steps="[[16612,16],[17148,23],[17151,32],[17154,53],[17157,63],[17385,73],[17389,87]]"><p>Fixed discounted totals to round after multiplying by quantity; all three tests passed.</p></div>
                 </div>
               </div>
             </li>
           </ol>
-          <p class="note">Les textes proviennent d’une vraie conversation avec T3 Code, l’extension et Codex. Nous avons raccourci les temps d’attente pour cette reconstitution. Le projet est fictif.</p>
+          <p class="note">Ces textes proviennent d’une vraie conversation avec Codex via l’extension. Nous avons raccourci les temps d’attente pour cette reconstitution. Le projet est fictif. La réponse est traduite au fur et à mesure que l’agent écrit.</p>
         </div>
       </section>
       <section class="wrap phones">
@@ -187,7 +219,7 @@
         <div class="wrap">
           <div class="heading">
             <h2>Ce que reçoit le traducteur</h2>
-            <p>Le texte de la conversation est envoyé tel quel au traducteur choisi. L’extension vérifie ensuite que le code, les chemins et les liens sont restés identiques. Les blocs de code ne sont pas envoyés et les clés reconnues sont masquées avant. Toutes les clés ne sont pas reconnues : pour un travail sensible, utilisez une traduction locale.</p>
+            <p>Le texte de la conversation est envoyé tel quel au traducteur choisi, y compris les blocs de code et les clés. La traduction va directement à l’agent. L’extension ne vérifie et ne bloque rien. Pour des clés ou un travail confidentiel, utilisez une traduction locale.</p>
           </div>
           <div class="route">
             <ol>
@@ -199,9 +231,7 @@
               <table>
                 <thead><tr><th scope="col">Contenu</th><th scope="col">Traducteur</th><th scope="col">Agent</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">Texte avec code, chemins et liens dans la phrase</th><td>Original</td><td>Traduction</td></tr>
-                  <tr><th scope="row">Blocs de code</th><td class="kept">Jamais envoyé</td><td>Inchangé</td></tr>
-                  <tr><th scope="row">Clés reconnues</th><td class="kept">Repère</td><td>Original</td></tr>
+                  <tr><th scope="row">Texte avec code, chemins, liens et clés</th><td>Original</td><td>Traduction</td></tr>
                   <tr><th scope="row">Commandes, outils, approbations</th><td class="kept">Jamais envoyé</td><td>Inchangé</td></tr>
                   <tr><th scope="row">Fichiers joints, images, résultats</th><td class="kept">Jamais envoyé</td><td>Inchangé</td></tr>
                 </tbody>
@@ -239,7 +269,7 @@
         <div>
           <details open><summary>Puis-je écrire dans une autre langue que le chinois ?</summary><p>Oui. Écrivez dans la langue de votre choix, l’agent reçoit le texte dans sa langue de travail, l’anglais par défaut. Les réponses s’affichent pour l’instant toujours en chinois simplifié.</p></details>
           <details><summary>La connexion, les droits ou les approbations changent-ils ?</summary><p>Non. Votre CLI gère toujours la connexion, le modèle, la facturation, les outils et les approbations. L’extension traduit uniquement la conversation. Elle ne contrôle ni le contenu ni les droits.</p></details>
-          <details><summary>Que se passe-t-il si une traduction échoue ?</summary><p>Si votre message ne peut pas être traduit, il reste dans T3 pour un nouvel essai et rien de non traduit n’atteint le modèle. Si une réponse ne peut pas être traduite, vous voyez l’original. La tâche a peut-être déjà été exécutée, inutile de la renvoyer.</p></details>
+          <details><summary>Que se passe-t-il si une traduction échoue ?</summary><p>Si votre message ne peut pas être traduit, il reste dans T3 pour un nouvel essai et n’est pas envoyé au modèle. Si une réponse ne peut pas être traduite, vous voyez l’original. La tâche a peut-être déjà été exécutée, inutile de la renvoyer.</p></details>
           <details><summary>Comment la retirer ?</summary><p>Dans les réglages de T3, remettez la commande de la CLI d’origine. Vos anciennes conversations ne changent pas.</p></details>
         </div>
       </section>

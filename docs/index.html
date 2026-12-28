@@ -92,11 +92,11 @@
             </button>
           </div>
           <ol class="pair">
-            <li class="exchange in">
+            <li class="exchange in" data-times="250 3540 4387.5">
               <div class="machine cream">
                 <h3><i></i>你在 T3 里看到的</h3>
                 <div class="tube">
-                  <div class="message" lang="zh-CN"><p>只检查 <code>src/price.ts</code>，找出打折后金额不对的原因。先不要修改文件。</p></div>
+                  <div class="message" lang="zh-CN"><p>只看 <code>src/price.ts</code>，先别改。折后金额为什么不对？分三小段讲原因、例子和改法。</p></div>
                   <div class="composer" aria-hidden="true" lang="zh-CN">
                     <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
                   </div>
@@ -108,17 +108,34 @@
               </div>
               <div class="machine blue">
                 <h3><i></i>智能体端</h3>
-                <div class="tube">
-                  <b>收到</b>
-                  <div class="message" lang="en"><p>Only check <code>src/price.ts</code> and find out why the amount after the discount is wrong. Do not modify any files yet.</p></div>
+                <div class="tube"><b>收到</b>
+                  <div class="message" lang="en"><p>Only look at <code>src/price.ts</code>, don't change anything yet. Why is the discounted amount incorrect? Explain the reason, an example, and the fix in three short paragraphs.</p></div>
                 </div>
               </div>
             </li>
-            <li class="exchange out">
+            <li class="exchange out" data-times="5688 6864 9869">
               <div class="machine cream">
                 <h3><i></i>你在 T3 里看到的</h3>
                 <div class="tube">
-                  <div class="message" lang="zh-CN"><ul><li><strong>原因：</strong> <code>discountedTotal</code> 先将折后单价四舍五入，再乘以数量，导致每个单位都丢失了不足一分的小数额。</li><li><strong>示例：</strong> <code>1998 × 85% = 1698.3</code>；四舍五入到 <code>1698</code> 再乘以 <code>3</code> 后得到 <code>5094</code> 分，而只在行总额上四舍五入一次时，预期得到 <code>5095</code> 分。</li></ul></div>
+                  <div class="message" lang="zh-CN" data-steps="[[8924,3],[9092,6],[9285,8],[9450,11],[9612,13],[9777,16],[9869,31]]"><p>金额不对，是因为代码先把每个折扣后的单价四舍五入，再乘以数量。</p></div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>智能体端</h3>
+                <div class="tube"><b>写出</b>
+                  <div class="message" lang="en" data-steps="[[5688,3],[5691,10],[6122,13],[6125,31],[6128,36],[6448,43],[6451,64],[6455,86],[6458,90],[6864,100]]"><p>The amount is wrong because the code rounds each discounted unit before multiplying by the quantity.</p></div>
+                </div>
+              </div>
+            </li>
+            <li class="exchange out" data-times="6867 8509 11178">
+              <div class="machine cream">
+                <h3><i></i>你在 T3 里看到的</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN" data-steps="[[11178,60]]"><p>对于 3 件单价为 1698.3 分的商品，先四舍五入得到每件 1698 分，总计 5094 分，而不是 5095 分。</p></div>
                 </div>
               </div>
               <div class="wire" aria-hidden="true">
@@ -128,12 +145,29 @@
               <div class="machine blue">
                 <h3><i></i>智能体端</h3>
                 <div class="tube">
-                  <b>写出</b>
-                  <div class="message" lang="en"><ul><li><strong>Cause:</strong> <code>discountedTotal</code> rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.</li><li><strong>Example:</strong> <code>1998 × 85% = 1698.3</code>; rounding to <code>1698</code> then multiplying by <code>3</code> gives <code>5094</code> cents, versus expected <code>5095</code> when rounding the line total once.</li></ul></div>
+                  <div class="message" lang="en" data-steps="[[6867,11],[7301,14],[7304,19],[7307,32],[7700,33],[7704,55],[7707,58],[8106,59],[8109,74],[8113,89],[8502,95],[8506,110],[8509,112]]"><p>For 3 items at 1698.3 cents each, rounding first gives 1698 cents per item, totaling 5094 cents instead of 5095.</p></div>
                 </div>
               </div>
             </li>
-            <li class="exchange in">
+            <li class="exchange out" data-times="8848 9723 12478">
+              <div class="machine cream">
+                <h3><i></i>你在 T3 里看到的</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN" data-steps="[[12478,38]]"><p>折扣后的单价不做四舍五入，先乘以数量，最后将总价一次性四舍五入到最接近的分。</p></div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>智能体端</h3>
+                <div class="tube">
+                  <div class="message" lang="en" data-steps="[[8848,4],[8851,24],[8854,27],[9285,34],[9289,62],[9701,68],[9704,98],[9707,103],[9723,104]]"><p>Keep the discounted unit unrounded, multiply by quantity, then round the total once to the nearest cent.</p></div>
+                </div>
+              </div>
+            </li>
+            <li class="exchange in" data-times="13578 14658 15312">
               <div class="machine cream">
                 <h3><i></i>你在 T3 里看到的</h3>
                 <div class="tube">
@@ -149,17 +183,16 @@
               </div>
               <div class="machine blue">
                 <h3><i></i>智能体端</h3>
-                <div class="tube">
-                  <b>收到</b>
+                <div class="tube"><b>收到</b>
                   <div class="message" lang="en"><p>Fix it, then run the tests.</p></div>
                 </div>
               </div>
             </li>
-            <li class="exchange out">
+            <li class="exchange out" data-times="16612 17389 20613">
               <div class="machine cream">
                 <h3><i></i>你在 T3 里看到的</h3>
                 <div class="tube">
-                  <div class="message" lang="zh-CN"><ul><li><strong>修复：</strong> 在乘以数量之后，对折后的行总额进行一次性四舍五入。</li><li><strong>测试：</strong> <code>node --test</code> 已通过；3 个测试，0 个失败。</li></ul></div>
+                  <div class="message" lang="zh-CN" data-steps="[[20613,33]]"><p>已修复折扣总价的计算，改为乘以数量后再四舍五入；全部三个测试通过。</p></div>
                   <div class="composer" aria-hidden="true" lang="zh-CN">
                     <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
                   </div>
@@ -171,14 +204,13 @@
               </div>
               <div class="machine blue">
                 <h3><i></i>智能体端</h3>
-                <div class="tube">
-                  <b>写出</b>
-                  <div class="message" lang="en"><ul><li><strong>Fix:</strong> Round the discounted line total once after multiplying by quantity.</li><li><strong>Tests:</strong> <code>node --test</code> passed; 3 tests, 0 failures.</li></ul></div>
+                <div class="tube"><b>写出</b>
+                  <div class="message" lang="en" data-steps="[[16612,16],[17148,23],[17151,32],[17154,53],[17157,63],[17385,73],[17389,87]]"><p>Fixed discounted totals to round after multiplying by quantity; all three tests passed.</p></div>
                 </div>
               </div>
             </li>
           </ol>
-          <p class="note">文字取自 T3 Code、插件和 Codex 的一次真实对话，回放时缩短了等待。示例项目是虚构的。</p>
+          <p class="note">文字取自插件和 Codex 的一次真实对话，回放时缩短了等待。示例项目是虚构的。智能体还在写，译文就已经陆续出现。</p>
         </div>
       </section>
       <section class="wrap phones">
@@ -196,7 +228,7 @@
         <div class="wrap">
           <div class="heading">
             <h2>哪些内容会发给翻译</h2>
-            <p>聊天文字原样发给你选的翻译服务，代码、路径和链接译完逐一核对，一个字符都不能变。代码块不发送，识别出的密钥会先遮住。识别不保证没有遗漏，敏感对话请用本地翻译。</p>
+            <p>聊天文字原样发给你选的翻译服务，代码块和密钥也包括在内。它的译文直接交给智能体，插件不检查，也不拦截。涉及密钥或机密的对话，请用本地翻译。</p>
           </div>
           <div class="route">
             <ol>
@@ -208,9 +240,7 @@
               <table>
                 <thead><tr><th scope="col">内容</th><th scope="col">翻译服务</th><th scope="col">智能体</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">对话正文，含行内代码、路径、链接</th><td>收到原文</td><td>收到译文</td></tr>
-                  <tr><th scope="row">代码块</th><td class="kept">不经过</td><td>原样通过</td></tr>
-                  <tr><th scope="row">识别出的密钥</th><td class="kept">只见占位符</td><td>收到原文</td></tr>
+                  <tr><th scope="row">对话正文，含代码、路径、链接和密钥</th><td>收到原文</td><td>收到译文</td></tr>
                   <tr><th scope="row">命令、工具调用、审批</th><td class="kept">不经过</td><td>原样通过</td></tr>
                   <tr><th scope="row">附件、图片、工具结果</th><td class="kept">不经过</td><td>原样通过</td></tr>
                 </tbody>
@@ -248,7 +278,7 @@
         <div>
           <details open><summary>能用中文以外的语言提问吗？</summary><p>可以。你用什么语言写，智能体都会收到它的工作语言，默认是英文。回复目前统一显示为简体中文。</p></details>
           <details><summary>会影响登录、权限或审批吗？</summary><p>不会。登录、调用模型、计费、工具和审批仍由原来的 CLI 负责。插件只翻译对话文字，不审核内容，也不判断权限。</p></details>
-          <details><summary>翻译失败了怎么办？</summary><p>提问译不出来时，原文留在 T3 里等你重试，不会把未翻译的内容发给模型。回复译不出来时直接显示原文，任务可能已经执行，不用重新派发。</p></details>
+          <details><summary>翻译失败了怎么办？</summary><p>提问译不出来时，原文留在 T3 里等你重试，不会发给模型。回复译不出来时直接显示原文，任务可能已经执行，不用重新派发。</p></details>
           <details><summary>怎么卸载？</summary><p>在 T3 的提供方设置里把命令改回原来的 CLI。以前的聊天记录不受影响。</p></details>
         </div>
       </section>

@@ -25,7 +25,7 @@
     "pause": "Pause demo",
     "in": "Received",
     "out": "Wrote",
-    "note": "Texts from a real conversation with T3 Code, the plugin and Codex, replayed here with shorter waits. The sample project is made up."
+    "note": "Texts from a real conversation through the plugin with Codex, replayed here with shorter waits. The sample project is made up. Replies are translated while the agent is still writing."
   },
   "phone": {
     "title": "Chinese on your phone too",
@@ -35,13 +35,11 @@
   },
   "privacy": {
     "title": "What the translator gets",
-    "lead": "Chat text goes to the translator you choose as it is. Afterwards the plugin checks that code, paths and links came back unchanged. Code blocks are not sent, and keys it recognizes are hidden first. It cannot recognize every key, so use a local translator for sensitive work.",
+    "lead": "Chat text goes to the translator you choose exactly as it is, including code blocks and keys. Its translation goes straight to the agent. The plugin does not check or block anything. Use a local translator for keys or confidential work.",
     "steps": ["You type", "Translator receives", "Agent receives"],
     "table": ["Content", "Translator", "Agent"],
     "rows": [
-      ["Chat text with inline code, paths and links", "Original", "Translation"],
-      ["Code blocks", "Never sent", "Unchanged"],
-      ["Recognized keys", "Placeholder", "Original"],
+      ["Chat text with code, paths, links and keys", "Original", "Translation"],
       ["Commands, tool calls, approvals", "Never sent", "Unchanged"],
       ["Attachments, images, tool output", "Never sent", "Unchanged"]
     ],
@@ -66,7 +64,7 @@
     "items": [
       ["Can I write in a language other than Chinese?", "Yes. Write in any language and the agent gets it in its own working language, English by default. Replies are always shown in Simplified Chinese for now."],
       ["Does it change sign-in, permissions or approvals?", "No. Your CLI still handles sign-in, the model, billing, tools and approvals. The plugin translates chat text. It does not review content or judge permissions."],
-      ["What if a translation fails?", "If your message cannot be translated, it stays in T3 for you to retry and nothing untranslated reaches the model. If a reply cannot be translated, you see the original. The task may already have run, so there is no need to send it again."],
+      ["What if a translation fails?", "If your message cannot be translated, it stays in T3 for you to retry and is not sent to the model. If a reply cannot be translated, you see the original. The task may already have run, so there is no need to send it again."],
       ["How do I remove it?", "Set the command in T3’s provider settings back to the original CLI. Earlier chats are not affected."]
     ]
   },

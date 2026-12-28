@@ -20,10 +20,10 @@ const inline = (text) =>
   escape(text)
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-const prose = (text) =>
-  text.startsWith('- ')
-    ? '<ul>' + text.slice(2).split('\n- ').map((item) => `<li>${inline(item)}</li>`).join('') + '</ul>'
-    : `<p>${inline(text)}</p>`;
+const message = (lang, text, steps) => {
+  const data = steps ? ` data-steps="${JSON.stringify(steps)}"` : '';
+  return `<div class="message" lang="${lang}"${data}><p>${inline(text)}</p></div>`;
+};
 
 // The coiled cable of the illustration, drawn as a loop that moves along.
 export function coil(turns, vertical = false) {
@@ -54,15 +54,74 @@ const clis = [
   ['antigravity', 'Antigravity', true],
 ];
 
-function replay(rows, text) {
+// Give requests time to type and compress tool waits. Within each reply,
+// apply one clock to both streams, including any progress messages.
+function exchanges(messages) {
+  const turns = [];
+  for (const message of messages) {
+    if (message.kind === 'in') turns.push({ request: message, replies: [] });
+    else turns.at(-1).replies.push(message);
+  }
+  // Reserve about eleven seconds of the loop for streamed replies.
+  let writing = 0;
+  for (const turn of turns) {
+    turn.start = turn.replies[0].steps.en[0][0];
+    turn.finish = Math.max(...turn.replies.map(({ steps }) => steps.zh.at(-1)[0]));
+    writing += turn.finish - turn.start;
+  }
+  const scale = Math.round(10800 / Math.max(1, writing) * 100) / 100;
+  let cursor = 250;
+  const rows = [];
+  for (const { request, replies, start, finish } of turns) {
+    const send = cursor + Math.min(3500, 300 + request.zh.length * 65);
+    const receive = send + Math.min(1000, (request.steps.en[0][0] - request.steps.zh[0][0]) * 1.5);
+    rows.push({ ...request, times: [cursor, send, receive] });
+
+    const write = receive + Math.min(1300, start - request.steps.en[0][0]);
+    const at = (ms) => Math.round(write + (ms - start) * scale);
+    for (const { en, zh, steps } of replies) {
+      const left = zh.split('\n\n'), right = en.split('\n\n');
+      // If the translation regrouped the paragraphs, keep the message together.
+      const count = left.length === right.length ? left.length : 1;
+      let a = 0, b = 0;
+      for (let i = 0; i < count; i++) {
+        const chinese = count === 1 ? zh : left[i];
+        const english = count === 1 ? en : right[i];
+        const slice = (list, offset, text) => {
+          const result = [];
+          for (const [ms, length] of list) {
+            if (length <= offset) continue;
+            const prefix = text.slice(0, length - offset);
+            result.push([at(ms), prefix.replace(/`|\*\*/g, '').length]);
+            if (prefix.length === text.length) break;
+          }
+          return result;
+        };
+        const source = slice(steps.en, b, english);
+        const target = slice(steps.zh, a, chinese);
+        rows.push({
+          kind: 'out', zh: chinese, en: english, continued: i > 0, source, target,
+          times: [source[0][0], source.at(-1)[0], target.at(-1)[0]],
+        });
+        a += chinese.length + 2;
+        b += english.length + 2;
+      }
+    }
+    cursor = at(finish) + 1100;
+  }
+  return rows;
+}
+
+function replay(messages, text) {
+  const rows = exchanges(messages);
   const composer = `<div class="composer" aria-hidden="true" lang="zh-CN">
                     <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
                   </div>`;
-  return rows.map(({ kind, zh, en }, i) => `<li class="exchange ${kind}">
+  return rows.map(({ kind, zh, en, times, continued, source, target }, i) => `<li class="exchange ${kind}" data-times="${times.join(' ')}">
               <div class="machine cream">
                 <h3><i></i>${escape(text.you)}</h3>
                 <div class="tube">
-                  <div class="message" lang="zh-CN">${prose(zh)}</div>${kind === 'in' || i === rows.length - 1 ? '\n                  ' + composer : ''}
+                  ${message('zh-CN', zh, target)}${kind === 'in' || i === rows.length - 1 ? '\n                  ' + composer : ''}
                 </div>
               </div>
               <div class="wire" aria-hidden="true">
@@ -71,9 +130,8 @@ function replay(rows, text) {
               </div>
               <div class="machine blue">
                 <h3><i></i>${escape(text.agent)}</h3>
-                <div class="tube">
-                  <b>${escape(text[kind])}</b>
-                  <div class="message" lang="en">${prose(en)}</div>
+                <div class="tube">${continued ? '' : '<b>' + escape(text[kind]) + '</b>'}
+                  ${message('en', en, source)}
                 </div>
               </div>
             </li>`).join('\n            ');

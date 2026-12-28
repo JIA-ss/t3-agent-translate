@@ -25,7 +25,7 @@
     "pause": "Pausar demo",
     "in": "Recibido",
     "out": "Escrito",
-    "note": "Los textos son de una conversación real con T3 Code, el complemento y Codex. Hemos acortado las esperas para esta reproducción. El proyecto de ejemplo es ficticio."
+    "note": "Los textos son de una conversación real con Codex a través del complemento. Hemos acortado las esperas para esta reproducción. El proyecto de ejemplo es ficticio. La respuesta se traduce mientras el agente sigue escribiendo."
   },
   "phone": {
     "title": "También en chino en el móvil",
@@ -35,13 +35,11 @@
   },
   "privacy": {
     "title": "Lo que recibe el traductor",
-    "lead": "El texto del chat llega tal cual al traductor que elijas. Después, el complemento comprueba que el código, las rutas y los enlaces no hayan cambiado. Los bloques de código no se envían y las claves reconocidas se ocultan antes. No se reconocen todas las claves: para trabajo confidencial, usa un traductor local.",
+    "lead": "El texto del chat llega tal cual al traductor que elijas, incluidos los bloques de código y las claves. La traducción pasa directamente al agente. El complemento no comprueba ni bloquea nada. Para claves o trabajo confidencial, usa un traductor local.",
     "steps": ["Tú escribes", "El traductor recibe", "El agente recibe"],
     "table": ["Contenido", "Traductor", "Agente"],
     "rows": [
-      ["Texto con código, rutas y enlaces en la frase", "Original", "Traducción"],
-      ["Bloques de código", "Nunca se envía", "Sin cambios"],
-      ["Claves reconocidas", "Marcador", "Original"],
+      ["Texto con código, rutas, enlaces y claves", "Original", "Traducción"],
       ["Comandos, herramientas, permisos", "Nunca se envía", "Sin cambios"],
       ["Adjuntos, imágenes, resultados", "Nunca se envía", "Sin cambios"]
     ],
@@ -66,7 +64,7 @@
     "items": [
       ["¿Puedo escribir en un idioma distinto del chino?", "Sí. Escribe en cualquier idioma y el agente lo recibe en su idioma de trabajo, inglés de forma predeterminada. Por ahora, las respuestas se muestran siempre en chino simplificado."],
       ["¿Cambia el inicio de sesión, los permisos o las aprobaciones?", "No. Tu CLI sigue gestionando la sesión, el modelo, la facturación, las herramientas y las aprobaciones. El complemento solo traduce el chat. No revisa el contenido ni decide permisos."],
-      ["¿Qué pasa si falla una traducción?", "Si tu mensaje no se puede traducir, se queda en T3 para que lo reintentes y nada sin traducir llega al modelo. Si no se puede traducir una respuesta, ves el original. La tarea puede haberse ejecutado ya, así que no hace falta enviarla otra vez."],
+      ["¿Qué pasa si falla una traducción?", "Si tu mensaje no se puede traducir, se queda en T3 para que lo reintentes y no se envía al modelo. Si no se puede traducir una respuesta, ves el original. La tarea puede haberse ejecutado ya, así que no hace falta enviarla otra vez."],
       ["¿Cómo lo quito?", "En los ajustes de proveedores de T3, vuelve a poner el comando de la CLI original. Los chats anteriores no cambian."]
     ]
   },

@@ -60,21 +60,21 @@ async function capture(send, lang, file) {
   const args = ['-loop', '0', '-lossless', '-m', '3'];
   const clip = { x: 0, y: 0, width: 880, height, scale: 1 };
   // Split the final hold across the loop so static previews show both sides.
-  for (let t = 0; t < length; t += 80) {
+  for (let t = 0; t < length; t += 50) {
     const changed = await evaluate(`(() => {
-      elapsed = (${t} + duration - 1200) % duration;
+      elapsed = (${t} + duration - 1500) % duration;
       renderDemo(elapsed);
       const state = pair.innerHTML;
       if (state === window.previousFrame) return false;
       window.previousFrame = state;
       return true;
     })()`);
-    const delay = Math.min(80, length - t);
+    const delay = Math.min(50, length - t);
     if (!changed) {
       args[args.length - 2] += delay;
       continue;
     }
-    const { data } = await send('Page.captureScreenshot', { clip });
+    const { data } = await send('Page.captureScreenshot', { clip, optimizeForSpeed: true });
     const path = join(temp, t + '.png');
     writeFileSync(path, data, 'base64');
     args.push('-d', delay, path);
@@ -94,5 +94,5 @@ try {
     chrome.kill();
     await once(chrome, 'exit');
   }
-  rmSync(temp, { recursive: true, force: true });
+  rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

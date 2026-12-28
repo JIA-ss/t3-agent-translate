@@ -119,7 +119,7 @@ select { border: 1px solid #5a74cf; border-radius: 8px; background: #a9bcf8; pad
 .demo-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 20px; }
 #playback { border: none; }
 #playback[hidden], #playback.running svg:first-child, #playback:not(.running) svg + svg { display: none; }
-.pair { --gap: 64px; --rim: 14px; margin: 32px 0 26px; font-size: clamp(16px, 1.5vw, 17px); line-height: 1.42; }
+.pair { --gap: 64px; --rim: 14px; margin: 32px 0 26px; font-size: clamp(15.5px, 1.5vw, 17px); line-height: 1.38; }
 .exchange { display: grid; grid-template-columns: minmax(0, 1fr) var(--gap) minmax(0, 1fr); }
 .machine { display: flex; flex-direction: column; background: var(--case); padding: 0 var(--rim); }
 .machine h3 { display: flex; align-items: center; gap: 10px; padding: 12px 4px; font-size: 17px; font-weight: 600; }
@@ -128,15 +128,14 @@ select { border: 1px solid #5a74cf; border-radius: 8px; background: #a9bcf8; pad
 .cream i { background: #e2341f; box-shadow: 0 0 0 3px #7e573a44; }
 .blue { --case: var(--blue); --edge: var(--blue-low); --shine: #6284ee; --screen: var(--tube); color: white; }
 .blue i { background: #ffc931; box-shadow: 0 0 0 3px #0c227055; }
-.tube { flex: 1; padding: 10px 14px; background: var(--screen); border: 5px solid var(--tube); border-width: 0 5px; overflow-wrap: anywhere; }
+.tube { flex: 1; padding: 7px 14px; background: var(--screen); border: 5px solid var(--tube); border-width: 0 5px; overflow-wrap: anywhere; }
 .cream .tube { color: #20252b; }
 .blue .tube { color: #f1ece4; }
 .blue b { display: block; font-size: 15px; color: #ffad80; margin-bottom: 3px; }
+.message { white-space: pre-line; }
 .pair code { font-size: 1em; color: #a9c0ff; }
 .cream code { color: #115e62; }
 .in .cream p { margin-left: auto; width: fit-content; max-width: 94%; border-radius: 14px; padding: 8px 12px; background: #e6ebeb; }
-.pair ul { list-style: disc; margin: 0; padding-left: 1.1em; }
-.pair ul li + li { margin-top: 6px; }
 .composer { display: grid; grid-template-columns: 1fr 30px; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; margin-top: 14px; border-radius: 15px; border: 1px solid #cbd0d5; background: white; }
 .composer::before, .composer span { grid-area: 1 / 1; }
 .composer::before { content: attr(data-space); visibility: hidden; }
@@ -145,10 +144,13 @@ select { border: 1px solid #5a74cf; border-radius: 8px; background: #a9bcf8; pad
 .coil { width: calc(100% + 20px); max-width: none; height: auto; }
 .coil path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .packet { position: absolute; width: 26px; left: var(--progress); translate: -50% 0; stroke: var(--ink); stroke-width: 1.8; fill: var(--glow); opacity: 0; }
-.active .cream .tube { background: #fff1db; }
-.active .blue .tube { background: #32251f; }
-.active .tube { box-shadow: inset 4px 0 var(--cord); }
-.working b::after { content: ''; display: inline-block; width: 5px; height: 5px; margin: 0 0 2px 12px; border-radius: 50%; background: currentColor; box-shadow: 9px 0, 18px 0; }
+.cream { --lit: #fff1db; }
+.blue { --lit: #32251f; }
+.exchange .tube {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--lit) var(--light, 0%), var(--screen)), var(--screen) 16px);
+  box-shadow: inset 4px 0 color-mix(in srgb, var(--cord) var(--light, 0%), transparent);
+}
+.out b::after { opacity: var(--working, 0); content: ''; display: inline-block; width: 5px; height: 5px; margin: 0 0 2px 12px; border-radius: 50%; background: currentColor; box-shadow: 9px 0, 18px 0; }
 
 /* Join the four cases on each side into one continuous screen. */
 @media (min-width: 760px) {
@@ -163,7 +165,7 @@ select { border: 1px solid #5a74cf; border-radius: 8px; background: #a9bcf8; pad
 }
 @media (min-width: 760px) and (max-width: 900px) {
   .pair { --gap: 52px; --rim: 10px; }
-  .tube { padding: 8px 10px; }
+  .tube { padding: 6px 10px; }
 }
 @media (max-width: 759px) {
   .pair { --rim: 10px; }
@@ -175,8 +177,7 @@ select { border: 1px solid #5a74cf; border-radius: 8px; background: #a9bcf8; pad
   .tube { border-width: 5px; border-radius: 12px; }
   .in .cream .tube { display: grid; align-items: center; }
   .in .cream .tube > * { grid-area: 1 / 1; }
-  .in .composer { margin: 0; opacity: 0; }
-  .in.typing .composer { opacity: 1; }
+  .in .composer { margin: 0; opacity: var(--typing, 0); }
   .out .composer { display: none; }
 }
 

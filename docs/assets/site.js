@@ -44,18 +44,31 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
   }, 1700);
 }
 
-// Keep every word in the accessibility tree and in its final position.
-function words(message) {
+// Keep the complete conversation in the accessibility tree. Each span has a
+// fixed place and a reveal time derived from the recorded cumulative lengths.
+function pieces(message, english) {
+  const steps = JSON.parse(message.dataset.steps);
   const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
+  let index = 0, offset = 0;
   return nodes.flatMap((node) => {
-    const parts = node.data.match(/\s*\S+\s*|\s+/g).map((word) => {
-      const span = document.createElement('span');
-      span.textContent = word;
-      return span;
-    });
-    node.replaceWith(...parts);
+    const parts = [];
+    for (const word of english ? node.data.match(/\S+\s*|\s+/g) : node.data) {
+      offset += word.length;
+      while (index + 1 < steps.length && steps[index][1] < offset) index++;
+      const [time, count] = steps[index];
+      const [previous, before] = steps[index - 1] || [time, 0];
+      // Smooth batched English deltas. Chinese never starts before delivery.
+      const at = english ? previous + (time - previous) * (offset - before) / (count - before) : time;
+      if (parts.at(-1)?.at === at) parts.at(-1).span.textContent += word;
+      else {
+        const span = document.createElement('span');
+        span.textContent = word;
+        parts.push({ span, at });
+      }
+    }
+    node.replaceWith(...parts.map(({ span }) => span));
     return parts;
   });
 }
@@ -66,64 +79,63 @@ const desktopDraft = pair.querySelector('.out .composer span');
 const rows = [...pair.children].map((row) => {
   const [zh, en] = row.querySelectorAll('.message');
   const input = row.classList.contains('in');
+  const [start, end, delivery] = row.dataset.times.split(' ').map(Number);
+  const source = input ? [] : pieces(en, true);
+  const target = input ? [] : pieces(zh, false);
+  const arrive = input ? delivery : target[0].at;
+  const depart = input ? end : Math.max(start, Math.min(end, arrive - 450));
   return {
-    row, zh, en, input,
+    row, zh, en, input, start, end, delivery, source, target, arrive, depart,
     draft: input ? zh.textContent : '',
-    parts: input ? [] : [...en.querySelectorAll('li')].map((li) => ({ li, spans: words(li) })),
     label: row.querySelector('.blue b'),
     packet: row.querySelector('.packet'),
     composer: row.querySelector('.composer span'),
   };
 });
 
-// Reserve space even when the draft wraps onto another line.
+const longest = rows.reduce((a, b) => a.draft.length > b.draft.length ? a : b);
 for (const { composer, draft } of rows) {
-  if (composer) composer.parentElement.dataset.space = draft || rows[0].draft;
+  if (composer) composer.parentElement.dataset.space = draft || longest.draft;
 }
 
 function setDraft(span, text) {
   if (span.textContent !== text) span.textContent = text;
 }
 
-// Times in ms: start, send or finish writing, delivery, end of highlight.
-const timeline = [
-  [0, 3000, 3900, 4800],
-  [4800, 9100, 10000, 11300],
-  [11300, 13000, 13900, 14700],
-  [14700, 17100, 18000, 18600],
-];
-const duration = 22000;
+const ramp = (t, length) => Math.min(1, Math.max(0, t / length));
+const smooth = (x) => x * x * (3 - 2 * x);
+const hold = Math.max(...rows.map((r) => Math.max(r.end, r.delivery))) + 850;
+const duration = Math.ceil((hold + 3800) / 50) * 50;
 function renderDemo(time) {
+  const fade = time === duration ? 1 : smooth(ramp(duration - time, 400));
   let draft = '';
-  rows.forEach(({ row, zh, en, input, parts, label, packet, composer, draft: text }, i) => {
-    const [start, send, arrive, end] = timeline[i];
-    const active = time >= start && time < end;
-    const progress = (time - send) / (arrive - send);
-    row.classList.toggle('active', active);
-    const moving = progress >= 0 && progress < 1;
-    packet.style.opacity = moving ? 1 : 0;
-    packet.style.setProperty('--progress', moving ? (input ? progress : 1 - progress) * 100 + '%' : '50%');
-    zh.style.opacity = time >= (input ? send : arrive) ? 1 : 0;
-    label.style.opacity = time >= (input ? arrive : start) ? 1 : 0;
+  for (const item of rows) {
+    const { row, zh, en, input, start, end, delivery, source, target, label, packet, composer, depart, arrive } = item;
+    const first = item === rows[0];
+    const begin = first ? -300 : start - (!input && label ? 650 : 0);
+    const light = smooth(ramp(time - begin, 300)) * smooth(ramp(Math.max(end, delivery) + 800 - time, 350));
+    row.style.setProperty('--light', (first ? Math.max(light, 1 - fade) : light) * 100 + '%');
+    const progress = smooth(ramp(time - depart, Math.max(1, arrive - depart)));
+    packet.style.opacity = smooth(ramp(time - depart, 120)) * smooth(ramp(arrive - time, 120));
+    packet.style.setProperty('--progress', (input ? progress : 1 - progress) * 100 + '%');
     if (input) {
-      en.style.opacity = time >= arrive ? 1 : 0;
-      const count = Math.ceil(text.length * (time - start) / (send - start - 300));
-      const typing = active && time < send;
-      row.classList.toggle('typing', typing);
-      if (typing) draft = text.slice(0, count);
+      const typing = first ? Math.max(1 - fade, smooth(ramp(end - time, 150)))
+        : smooth(ramp(time - start + 200, 200)) * smooth(ramp(end - time, 150));
+      row.style.setProperty('--typing', typing);
+      const count = Math.ceil(item.draft.length * ramp(time - start, end - start - 250));
+      if (typing && time < end) draft = item.draft.slice(0, count);
       setDraft(composer, typing ? draft : '');
+      zh.style.opacity = smooth(ramp(time - end, 220)) * fade;
+      label.style.opacity = en.style.opacity = smooth(ramp(time - delivery, 240)) * fade;
     } else {
-      const write = start + 700;
-      row.classList.toggle('working', time >= start && time < write);
-      const total = parts.reduce((sum, part) => sum + part.spans.length, 0);
-      let count = Math.ceil(total * (time - write) / (send - write - 200));
-      for (const { li, spans } of parts) {
-        li.style.opacity = count > 0 ? 1 : 0;
-        spans.forEach((span, index) => (span.style.opacity = index < count ? 1 : 0));
-        count -= spans.length;
+      if (label) {
+        label.style.opacity = smooth(ramp(time - begin, 220)) * fade;
+        label.style.setProperty('--working', smooth(ramp(start - time, 200)));
       }
+      for (const { span, at } of source) span.style.opacity = smooth(ramp(time - at, 200)) * fade;
+      for (const { span, at } of target) span.style.opacity = smooth(ramp(time - at, 320)) * fade;
     }
-  });
+  }
   setDraft(desktopDraft, draft);
 }
 

@@ -1,22 +1,99 @@
 [
   {
     "kind": "in",
-    "zh": "只检查 `src/price.ts`，找出打折后金额不对的原因。先不要修改文件。",
-    "en": "Only check `src/price.ts` and find out why the amount after the discount is wrong. Do not modify any files yet."
+    "en": "Only look at `src/price.ts`, don't change anything yet. Why is the discounted amount incorrect? Explain the reason, an example, and the fix in three short paragraphs.",
+    "zh": "只看 `src/price.ts`，先别改。折后金额为什么不对？分三小段讲原因、例子和改法。",
+    "steps": {
+      "en": [
+        [565, 166]
+      ],
+      "zh": [
+        [0, 46]
+      ]
+    }
   },
   {
     "kind": "out",
-    "zh": "- **原因：** `discountedTotal` 先将折后单价四舍五入，再乘以数量，导致每个单位都丢失了不足一分的小数额。\n- **示例：** `1998 × 85% = 1698.3`；四舍五入到 `1698` 再乘以 `3` 后得到 `5094` 分，而只在行总额上四舍五入一次时，预期得到 `5095` 分。",
-    "en": "- **Cause:** `discountedTotal` rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.\n- **Example:** `1998 × 85% = 1698.3`; rounding to `1698` then multiplying by `3` gives `5094` cents, versus expected `5095` when rounding the line total once."
+    "en": "The amount is wrong because the code rounds each discounted unit before multiplying by the quantity.\n\nFor 3 items at 1698.3 cents each, rounding first gives 1698 cents per item, totaling 5094 cents instead of 5095.\n\nKeep the discounted unit unrounded, multiply by quantity, then round the total once to the nearest cent.",
+    "zh": "金额不对，是因为代码先把每个折扣后的单价四舍五入，再乘以数量。\n\n对于 3 件单价为 1698.3 分的商品，先四舍五入得到每件 1698 分，总计 5094 分，而不是 5095 分。\n\n折扣后的单价不做四舍五入，先乘以数量，最后将总价一次性四舍五入到最接近的分。",
+    "steps": {
+      "en": [
+        [5495, 3],
+        [5496, 10],
+        [5632, 13],
+        [5633, 31],
+        [5634, 36],
+        [5735, 43],
+        [5736, 64],
+        [5737, 86],
+        [5738, 90],
+        [5866, 102],
+        [5867, 113],
+        [6004, 116],
+        [6005, 121],
+        [6006, 134],
+        [6130, 135],
+        [6131, 157],
+        [6132, 160],
+        [6258, 161],
+        [6259, 176],
+        [6260, 191],
+        [6383, 197],
+        [6384, 212],
+        [6385, 216],
+        [6492, 220],
+        [6493, 240],
+        [6494, 243],
+        [6630, 250],
+        [6631, 278],
+        [6761, 284],
+        [6762, 314],
+        [6763, 319],
+        [6768, 320]
+      ],
+      "zh": [
+        [6516, 3],
+        [6569, 6],
+        [6630, 8],
+        [6682, 11],
+        [6733, 13],
+        [6785, 16],
+        [6814, 33],
+        [7227, 95],
+        [7637, 133]
+      ]
+    }
   },
   {
     "kind": "in",
+    "en": "Fix it, then run the tests.",
     "zh": "修好它，然后跑一遍测试。",
-    "en": "Fix it, then run the tests."
+    "steps": {
+      "en": [
+        [8081, 27]
+      ],
+      "zh": [
+        [7645, 12]
+      ]
+    }
   },
   {
     "kind": "out",
-    "zh": "- **修复：** 在乘以数量之后，对折后的行总额进行一次性四舍五入。\n- **测试：** `node --test` 已通过；3 个测试，0 个失败。",
-    "en": "- **Fix:** Round the discounted line total once after multiplying by quantity.\n- **Tests:** `node --test` passed; 3 tests, 0 failures."
+    "en": "Fixed discounted totals to round after multiplying by quantity; all three tests passed.",
+    "zh": "已修复折扣总价的计算，改为乘以数量后再四舍五入；全部三个测试通过。",
+    "steps": {
+      "en": [
+        [17196, 16],
+        [17365, 23],
+        [17366, 32],
+        [17367, 53],
+        [17368, 63],
+        [17440, 73],
+        [17441, 87]
+      ],
+      "zh": [
+        [18458, 33]
+      ]
+    }
   }
 ]
