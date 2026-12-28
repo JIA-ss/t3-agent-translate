@@ -285,3 +285,25 @@ test('pacing preserves inline spans and drains verified text before a non-text b
   for (const span of literals) assert.ok(x.frames.some((m) => m.params.delta?.includes(span)));
   assert.equal(x.shown(), render(source));
 });
+
+for (const provider of ['codex', 'antigravity'])
+  test(provider + ' delivers a stop after the prompt that is still being translated', async (t) => {
+    const f = providers[provider];
+    const started = Promise.withResolvers(), answer = Promise.withResolvers();
+    const a = createAdapter(provider, { modelLanguage: 'en', timeoutMs: 2000, model: 'mock' }, async () => {
+      started.resolve();
+      await answer.promise;
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Continue' } }] });
+    });
+    t.after(() => a.close());
+    const sent = [];
+    const lines = new JsonLines(a.rewriteInput, undefined, undefined, { urgent: a.urgentInput });
+    lines.on('data', (chunk) => sent.push(JSON.parse(chunk)));
+    lines.write(JSON.stringify(f.ask('继续')) + '\n');
+    await started.promise;
+    lines.write(JSON.stringify(f.interrupt) + '\n');
+    answer.resolve();
+    lines.end();
+    await once(lines, 'end');
+    assert.deepEqual(sent, [f.ask('Continue'), f.interrupt]);
+  });

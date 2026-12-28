@@ -90,10 +90,9 @@ export function createAdapter(provider, settings, fetchImpl) {
   const pending = new Map();
   return {
     urgentInput(msg) {
-      if (interrupted(msg)) {
-        stream.cancel();
-        return raw.urgentInput?.(msg) ?? true;
-      }
+      // Only Claude can withdraw a prompt that is still being translated. For
+      // the others a stop must stay behind the prompt it stops.
+      if (interrupted(msg)) stream.cancel();
       return raw.urgentInput?.(msg);
     },
     flushOutput: stream.flush,

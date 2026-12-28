@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="协议测试" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.5.0">v0.5.0</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.6.0">v0.6.0</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## 用熟悉的语言对话
@@ -222,7 +222,7 @@ npm run usage
 - 翻译提示词会说明 Markdown 与中文排版如何配合，模型遗漏的部分由本机少量修正补上，译文在 T3 桌面端和手机端都能正常显示。修正会按原文恢复列表编号、标题、引用、任务勾选框、换行和表格分隔行，在粗体、链接、路径和公式旁调整标点或加一个空格。T3 本来就能正确显示的内容不改动。只有 T3 真会把金额当成公式时才写成 `\$5`，例如 `$5，按 6.7/$计算`。发给智能体的内容和你输入的消息不加这些空格和转义。
 - Claude Code 会话能识别 T3 子任务的完成、失败、取消和中断通知，也支持一条消息带多份结果。任务标识只在本机处理。某份结果无法翻译时，Claude 会收到 T3 自带的 `task_status` 读取指引，通知不会丢失。通过工具读取的结果不经过翻译，可能是中文。中文任务标题会省略。
 - 输入翻译失败时会说明原因，例如翻译服务不可用、账户余额不足、密钥失效或内容过长，提示中不包含原文。
-- Codex、Antigravity 和开启部分消息的 Claude 主智能体会逐步显示已校验的段落或句子，围栏代码按行显示。公开回复翻译失败时保留原文。重译后仍未通过校验的行保留原文。只有完整通过校验的译文才会写入翻译历史。相同的最终结果直接复用已显示的内容。翻译可能增加等待时间，影响同一个进程中的其他消息。工具参数、API 错误和推理信息不翻译。
+- Codex、Antigravity 和 Claude Code 主智能体还在写的时候，译文就会按列表项、段落或句子逐步显示，每一段都先校验再显示，围栏代码按行显示。Claude Code 需要 T3 开启部分消息，T3 默认已开启。公开回复翻译失败时保留原文。重译后仍未通过校验的行保留原文。只有完整通过校验的译文才会写入翻译历史。相同的最终结果直接复用已显示的内容。翻译可能增加等待时间，影响同一个进程中的其他消息。工具参数、API 错误和推理信息不翻译。
 - 对话中的行内代码、命令、标识符、路径和链接会原样发给翻译服务。围栏代码块和缩进代码块不发送。识别到的凭据不会发给翻译服务或写入翻译历史，即使它们出现在链接或行内代码中。检测无法覆盖所有格式，请勿粘贴真实密钥。
 - 插件会核对译文中的代码、路径、链接、数字和日期。发现遗漏或改动时，会单独重译这一段。最后一次尝试才用占位符替换这些内容。校验无法保证语义完全准确。
 - T3 直接从磁盘读取 Claude 分支技能（forked skill）的记录，这部分不经过插件，保持英文。

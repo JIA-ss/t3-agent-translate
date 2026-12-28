@@ -71,7 +71,10 @@ for (const automatic of [false, true]) {
       api.events.some((e) => e.method === 'item/completed' && e.params.item.type === 'contextCompaction')
     );
     assert.equal(summaries.length, 1);
-    assert.ok(summaries[0].includes(questions[0]) && summaries[0].includes(replies[0]));
+    assert.ok(summaries[0].includes(questions[0]));
+    // The reply is stored in pieces. Each is summarized or still kept verbatim.
+    const sentences = (text) => text.split('The invoice test passed.').length - 1;
+    assert.equal(sentences(summaries[0]) + sentences(JSON.stringify(calls.at(-1))), sentences(replies[0]));
     assert.ok(!JSON.stringify([summaries, calls]).includes(marker));
     assert.ok(!JSON.stringify(requests).includes(summary));
     assert.ok(JSON.stringify(calls.at(-1)).includes(summary));
