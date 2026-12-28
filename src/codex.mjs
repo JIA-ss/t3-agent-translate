@@ -1,3 +1,4 @@
+import { paragraphEnd } from './chunks.mjs';
 import { codexQuestions, displayFields, translateAnswer } from './questions.mjs';
 import { translatePrompt } from './delegated.mjs';
 import { evidenceOnly } from './envelope.mjs';
@@ -205,7 +206,7 @@ export function createCodex({ translate }) {
     await item(it, threadId, true);
   }
 
-  async function output(message) {
+  async function output(message, piece) {
     const { method, params: p, result, id } = message;
     if (method === undefined && suggestions.delete(id) && typeof result?.text === 'string') {
       const suggestion = offerable(result.text) ? await safe(result.text) : null;
@@ -276,9 +277,9 @@ export function createCodex({ translate }) {
       }
       if (state.overflow) return null;
       state.buffer += p.delta;
-      if (!p.delta.includes('\n')) return null;
-      const end = state.buffer.lastIndexOf('\n\n');
-      if (end < 0) return null;
+      if (!piece && !p.delta.includes('\n')) return null;
+      const end = piece ? state.buffer.length : paragraphEnd(state.buffer);
+      if (!end) return null;
       // A repeat can have different delta boundaries. Hold its matching
       // prefix until we can reuse the entire displayed answer or it diverges.
       if (displayed && method === 'item/agentMessage/delta' && !state.received) {
@@ -291,13 +292,17 @@ export function createCodex({ translate }) {
         }
         for (const original of displayed.keys()) if (original.startsWith(state.buffer)) return null;
       }
-      const chunk = state.buffer.slice(0, end + 2);
-      if ((chunk.match(/^(?: {0,3})(?:```|~~~)/gm) ?? []).length % 2 !== 0) return null;
-      state.buffer = state.buffer.slice(end + 2);
+      const chunk = state.buffer.slice(0, end);
+      state.buffer = state.buffer.slice(end);
+      const res = piece?.code && chunk === p.delta
+        ? { text: chunk, ok: true }
+        : await safe(chunk, p.threadId, {
+            eventId: p.itemId + ':' + (state.received.length + chunk.length),
+            ...(piece && { signal: piece.signal }),
+          });
+      if (piece?.signal.aborted) return null;
       state.received += chunk;
-      const res = await safe(chunk, p.threadId, {
-        eventId: p.itemId + ':' + state.received.length,
-      });
+      if (piece?.sentence && res.ok) res.text = res.text.replace(/(?<=[。！？]) +$/, '');
       p.delta = res.text;
       state.rendered += res.text;
       if (!res.ok) state.failed = true;
@@ -325,8 +330,10 @@ export function createCodex({ translate }) {
           { eventId: it.id }
         );
         it.text = state.rendered + res.text;
-        if (it.id && p.threadId && !state.failed && res.ok)
+        if (it.id && p.threadId && !state.failed && res.ok) {
           boundedSet(seenItems, key(p.threadId, it.id), { text, display: it.text });
+          if (state.received) await translate.remember?.(p.threadId, it.id, text, it.text);
+        }
       } else await item(it, p.threadId, method === 'item/started');
       if (original && method === 'item/completed') {
         const values = displayed ?? new Map();

@@ -22,7 +22,7 @@ export class LocalReply {
 
 // Keep parsing controls during slow rewrites, but serialize all ordinary work.
 export class JsonLines extends Transform {
-  constructor(rewrite, maxBytes = MAX_FRAME, reply, { urgent, report, output = false } = {}) {
+  constructor(rewrite, maxBytes = MAX_FRAME, reply, { urgent, report, output = false, flush, cancel } = {}) {
     super();
     this.rewrite = rewrite;
     this.maxBytes = maxBytes;
@@ -30,6 +30,8 @@ export class JsonLines extends Transform {
     this.urgent = urgent;
     this.report = report;
     this.output = output;
+    this.flushOutput = flush;
+    this.cancelOutput = cancel;
     this.parts = [];
     this.size = 0;
     this.queue = [];
@@ -37,6 +39,7 @@ export class JsonLines extends Transform {
   }
   abort() {
     this.aborted = true;
+    this.cancelOutput?.();
     this.cancel?.resolve();
   }
   append(bytes) {
@@ -82,17 +85,23 @@ export class JsonLines extends Transform {
       if (this.readableLength >= this.readableHighWaterMark) await this.waitForRead();
       if (this.destroyed) break;
       const { raw, msg } = this.queue.shift();
+      // Never drain abandoned partial text as raw English on shutdown.
+      const passRaw = this.output && !(this.cancelOutput && (
+        msg.event?.delta?.type === 'text_delta' || msg.event?.content_block?.type === 'text' ||
+        msg.params?.update?.sessionUpdate === 'agent_message_chunk' ||
+        ['item/agentMessage/delta', 'item/plan/delta'].includes(msg.method)
+      ));
       this.queuedBytes -= raw.length;
       this.space?.resolve();
       this.space = null;
       if (this.aborted) {
-        if (this.output) this.push(raw);
+        if (passRaw) this.push(raw);
         continue;
       }
       const before = JSON.stringify(msg);
       let after;
       try {
-        after = this.rewrite(msg);
+        after = this.output ? this.rewrite(msg, this.emitExtra) : this.rewrite(msg);
         if (typeof after?.then === 'function') {
           // A stalled translator must not hold the pipeline open after a signal.
           this.cancel = Promise.withResolvers();
@@ -104,17 +113,21 @@ export class JsonLines extends Transform {
           if (!this.output) throw error;
           this.report?.('output_rewrite_failed');
         }
-        if (this.output) this.push(raw);
+        if (passRaw) this.push(raw);
         continue;
       } finally {
         this.cancel = null;
       }
       if (this.aborted) {
-        if (this.output) this.push(raw);
+        if (passRaw) this.push(raw);
       } else this.emitResult(after, before, raw);
     }
     this.busy = false;
   }
+  emitExtra = async (message) => {
+    if (this.readableLength >= this.readableHighWaterMark) await this.waitForRead();
+    if (!this.destroyed && !this.aborted) this.emitResult(message);
+  };
   emitResult(after, before, raw) {
     if (after instanceof LocalReply) {
       for (const message of [after.message, ...after.more]) {
@@ -189,7 +202,7 @@ export class JsonLines extends Transform {
     } catch (error) {
       return done(error);
     }
-    Promise.resolve(this.draining).then(() => done(), done);
+    Promise.resolve(this.draining).then(() => this.flushOutput?.()).then(() => done(), done);
   }
   _destroy(error, done) {
     this.abort();

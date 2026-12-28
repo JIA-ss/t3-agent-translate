@@ -6,7 +6,7 @@ import { createCodex } from './codex.mjs';
 import { createClaude } from './claude.mjs';
 import { createAntigravity } from './antigravity.mjs';
 import { runProcess } from './process.mjs';
-import { groupChunks } from './chunks.mjs';
+import { streamOutput } from './stream.mjs';
 import { LocalReply } from './framing.mjs';
 import { makeTranslator, failureText, TranslationUnavailable } from './translate.mjs';
 import { loadConfig, translationConfig } from './config.mjs';
@@ -81,32 +81,46 @@ export function createAdapter(provider, settings, fetchImpl) {
     failureText,
     directSuggestion: settings.directSuggestion,
     sessionHint: settings.sessionHint,
+    partialMessages: settings.partialMessages,
   });
-  const adapter = provider === 'antigravity' ? groupChunks(raw) : raw;
+  const stream = streamOutput(provider, raw);
+  const interrupted = (msg) => msg.request?.subtype === 'interrupt' || ['turn/interrupt', 'session/cancel'].includes(msg.method);
   // Keep original text and user echoes provisional until the CLI accepts the RPC.
   // ACP responds at the end of the turn. Flush its streamed output before settling.
   const pending = new Map();
   return {
-    ...(raw.urgentInput ? { urgentInput: raw.urgentInput } : {}),
+    urgentInput(msg) {
+      if (interrupted(msg)) {
+        stream.cancel();
+        return raw.urgentInput?.(msg) ?? true;
+      }
+      return raw.urgentInput?.(msg);
+    },
+    flushOutput: stream.flush,
+    cancelOutput: stream.cancel,
     // Claude finishes accepted work by itself after the end of its input.
     ...(provider === 'claude' ? { drainMs: 30000 } : {}),
     abort: translate.abort,
     close() {
+      stream.cancel();
       raw.close?.();
       pending.clear();
       translate.close();
     },
     async rewriteInput(msg) {
+      if (interrupted(msg) ||
+          (provider === 'claude' && msg.type === 'user' && msg.message?.role === 'user' && !msg.tool_use_result))
+        stream.cancel();
       try {
         const codex = provider === 'codex' && ['turn/start', 'turn/steer'].includes(msg.method);
         const acp = provider === 'antigravity' && msg.method === 'session/prompt';
-        if (!codex && !acp) return await adapter.input(msg);
+        if (!codex && !acp) return await raw.input(msg);
         const scope = codex ? msg.params?.threadId : msg.params?.sessionId;
         if (msg.id == null || pending.has(msg.id) || pending.size >= 128)
           throw new Error('Invalid or duplicate RPC');
         const draft = [];
         const save = [];
-        const result = await translate.atomic(scope, () => adapter.input(msg, (fn) => save.push(fn)), draft);
+        const result = await translate.atomic(scope, () => raw.input(msg, (fn) => save.push(fn)), draft);
         pending.set(msg.id, { scope, draft, save, method: msg.method });
         return result;
       } catch (error) {
@@ -128,9 +142,9 @@ export function createAdapter(provider, settings, fetchImpl) {
         });
       }
     },
-    async rewriteOutput(msg) {
+    async rewriteOutput(msg, emit) {
       const rpc = msg.method == null && pending.get(msg.id);
-      const response = await adapter.output(msg);
+      const response = emit || provider === 'antigravity' ? await stream.output(msg, emit) : await raw.output(msg);
       if (rpc && ('error' in msg || 'result' in msg)) {
         pending.delete(msg.id);
         const r = msg.result;
@@ -197,7 +211,10 @@ export async function launch(provider) {
       mode === 'chat'
         ? async () => {
             const settings = await translationConfig(config.translator);
-            if (provider === 'claude') settings.sessionHint = claudeSession(args);
+            if (provider === 'claude') {
+              settings.sessionHint = claudeSession(args);
+              settings.partialMessages = args.includes('--include-partial-messages');
+            }
             const translated =
               provider === 'claude' && settings.suggestions === 'direct' && settings.context
                 ? claudeSuggestionArgs(args)

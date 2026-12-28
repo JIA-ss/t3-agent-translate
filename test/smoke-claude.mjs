@@ -10,6 +10,12 @@ const status =
 // A synthetic single-pixel PNG. Only the local model fixture may see it.
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const original = 'Original reply during a translation outage.';
+const paragraphs = [
+  ['The service recovered.', '服务已恢复。'],
+  ['The kite is red.', '风筝是红色的。'],
+  ['It flies again.', '它又飞起来了。'],
+];
+const resume = [Promise.withResolvers(), Promise.withResolvers()];
 const chat = [
   ['描述一只风筝', 'Describe a kite.', 'The kite is blue.', '风筝是蓝色的。'],
   [
@@ -28,7 +34,7 @@ const chat = [
     '我从 `kite.svg` 中移除了蓝色条纹图案。',
   ],
   ['查看图片', 'Describe this picture.', original, original],
-  ['再说一次', 'Repeat it.', 'The service recovered.', '服务已恢复。'],
+  ['再说一次', 'Repeat it.', paragraphs.map(([en]) => en).join('\n\n'), paragraphs.map(([, zh]) => zh).join('\n\n')],
 ];
 const dict = new Map(
   chat.flatMap(([zh, en, reply, display, answer = display]) => [
@@ -36,6 +42,7 @@ const dict = new Map(
     [reply, answer],
   ])
 );
+for (const [en, zh] of paragraphs) dict.set(en, zh);
 const requests = [],
   model = [],
   reviews = [],
@@ -72,7 +79,7 @@ const api = await loopback({
     DISABLE_AUTOUPDATER: '1',
     DISABLE_ERROR_REPORTING: '1',
   }),
-  handle: (url, body, res, headers) => {
+  handle: async (url, body, res, headers) => {
     if (url === '/v1/chat/completions') {
       if (body.max_tokens === 96) {
         drafts.push(JSON.parse(body.messages.at(-1).content));
@@ -127,8 +134,14 @@ const api = await loopback({
       res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...obj }) + '\n\n');
     send('message_start', { message });
     send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-    for (const delta of [text.slice(0, 4), text.slice(4)])
-      send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: delta } });
+    const parts = text.split('\n\n');
+    for (const [i, part] of parts.entries()) {
+      const more = i + 1 < parts.length;
+      for (const delta of [part.slice(0, 4), part.slice(4) + (more ? '\n\n' : '')])
+        send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: delta } });
+      // Don't even send the next paragraph until the parent has read this one.
+      if (more) await resume[i].promise;
+    }
     send('content_block_stop', { index: 0 });
     send('message_delta', {
       delta: { stop_reason: 'end_turn', stop_sequence: null },
@@ -156,6 +169,18 @@ try {
       message: { role: 'user', content },
       parent_tool_use_id: null,
     });
+    if (reply.includes('\n\n')) {
+      for (const [j, gate] of resume.entries()) {
+        let shown = '';
+        while (!shown.endsWith('\n\n')) {
+          const frame = await api.receive((e) => e.type === 'assistant' || e.event?.delta?.type === 'text_delta');
+          assert.equal(frame.event?.delta.type, 'text_delta');
+          shown += frame.event.delta.text;
+        }
+        assert.equal(shown, paragraphs[j][1] + '\n\n');
+        gate.resolve();
+      }
+    }
     const result = await api.receive((e) => e.type === 'result');
     assert.ok(!result.is_error, 'Claude CLI returned an error');
     assert.equal(result.result, zh);
@@ -186,7 +211,13 @@ try {
   assert.equal(drafts.length, chat.length - 1);
   assert.equal(model.length, chat.length);
   // Each of the two simulated outages costs one extra attempt.
-  assert.equal(requests.length, chat.length * 2 + 2);
+  assert.equal(requests.length, chat.length * 2 + 2 + resume.length);
+  for (const [i, [en, zh]] of paragraphs.entries()) {
+    const sent = requests.at(i - paragraphs.length);
+    assert.equal(sent.at(-1).content, 'Translate into Simplified Chinese:\n' + en);
+    if (i < resume.length)
+      assert.deepEqual(requests.at(i + 1 - paragraphs.length).slice(0, -1), [...sent, { role: 'assistant', content: zh }]);
+  }
   assert.ok(!JSON.stringify([requests, drafts, reviews]).includes(png));
   assert.ok(!JSON.stringify(model).includes('模拟翻译中断'));
   assert.equal(requests.filter((m) => m.at(-1).content.endsWith(original)).length, 2);
@@ -199,7 +230,7 @@ try {
   assert.doesNotMatch(JSON.stringify([requests, drafts, model]), /它的尾巴/);
   assert.ok(model.every((x) => x.stream));
   console.log(
-    'Claude Code loopback verified six turns, image isolation, original fallback, recovery, a delegated failure status, reordered literals, readable emphasis, final/stream text, history, suggestions and a single-pass instruction.'
+    'Claude Code loopback verified six turns, image isolation, original fallback, recovery, a delegated failure status, reordered literals, readable emphasis, two Chinese deltas before completion, history, suggestions and a single-pass instruction.'
   );
 } catch (error) {
   console.error('Only local diagnostics:', {
@@ -210,5 +241,6 @@ try {
   });
   throw error;
 } finally {
+  for (const gate of resume) gate.resolve();
   await api.close();
 }

@@ -177,6 +177,7 @@ function extractCompactionSummary(compaction) {
 }
 
 function resetStreamState(msgState) {
+  msgState.upsert = false;
   msgState.rawStream = '';
   msgState.translatedStream = '';
   msgState.streamCanReplayMerged = true;
@@ -409,8 +410,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     return result.trim();
   }
 
-  async function translateCoreOutCached(msgState, core, sessionId, replay) {
-    const useCache = sessionId !== undefined;
+  async function translateCoreOutCached(msgState, core, sessionId, replay, piece) {
+    const useCache = sessionId !== undefined && (!piece || replay);
     if (useCache) {
       const cached = lruGet(msgState.cache, core);
       if (cached !== undefined) {
@@ -421,6 +422,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     const startEpoch = msgState.epoch;
     const options = replay ? { sessionId, replay: true } : { sessionId };
 
+    if (piece) options.signal = piece.signal;
     if (!useCache) {
       try {
         const result = await translate(core, 'out', options);
@@ -461,7 +463,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     }
   }
 
-  async function translateOutputTextBlock(msgState, rawText, { isChunk, sessionId, replay }) {
+  async function translateOutputTextBlock(msgState, rawText, { isChunk, sessionId, replay, piece }) {
     const useCache = sessionId !== undefined;
     const startEpoch = msgState.epoch;
 
@@ -472,46 +474,32 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       return rawText;
     }
 
-    if (rawText.trim().length === 0) {
-      if (isChunk && useCache && msgState.epoch === startEpoch && msgState.streamCanReplayMerged) {
-        msgState.rawStream += rawText;
-        msgState.translatedStream += rawText;
-        if (msgState.rawStream.length > 0) {
-          lruSet(
-            msgState.mergedCache,
-            msgState.rawStream,
-            msgState.translatedStream,
-            MAX_CACHE_ENTRIES_PER_MESSAGE
-          );
-        }
-      }
-      return rawText;
+    let shown = rawText;
+    if (!piece?.code && rawText.trim()) {
+      const { lead, core, trail } = splitWhitespace(rawText);
+      const res = await translateCoreOutCached(msgState, core, sessionId, replay, piece);
+      if (piece?.signal.aborted) return rawText;
+      if (!res.ok && msgState.epoch === startEpoch) msgState.streamCanReplayMerged = false;
+      shown = lead + res.text + (piece?.sentence && res.ok && /[。！？]$/.test(res.text) ? '' : trail);
     }
-
-    const { lead, core, trail } = splitWhitespace(rawText);
-    const res = await translateCoreOutCached(msgState, core, sessionId, replay);
-    if (!res.ok) {
-      if (msgState.epoch === startEpoch) {
+    if (isChunk && useCache && msgState.epoch === startEpoch && (piece || msgState.streamCanReplayMerged)) {
+      if (msgState.rawStream.length + rawText.length > 64000) {
+        resetStreamState(msgState);
         msgState.streamCanReplayMerged = false;
+        return shown;
       }
-      return lead + res.text + trail;
-    }
-
-    const fullTranslated = lead + res.text + trail;
-    if (isChunk && useCache && msgState.epoch === startEpoch && msgState.streamCanReplayMerged) {
-      if (msgState.rawStream.length + rawText.length > 32000) resetStreamState(msgState);
       msgState.rawStream += rawText;
-      msgState.translatedStream += fullTranslated;
-      if (msgState.rawStream.length > 0) {
-        lruSet(
-          msgState.mergedCache,
-          msgState.rawStream,
-          msgState.translatedStream,
-          MAX_CACHE_ENTRIES_PER_MESSAGE
-        );
+      msgState.translatedStream += shown;
+      if (piece) {
+        // The immediate upsert repeats even a fallback. Never persist a failure.
+        msgState.upsert = true;
+        if (!replay && msgState.streamCanReplayMerged)
+          piece.remember = () => translate.remember?.(sessionId, null, msgState.rawStream, msgState.translatedStream);
+      } else if (msgState.rawStream) {
+        lruSet(msgState.mergedCache, msgState.rawStream, msgState.translatedStream, MAX_CACHE_ENTRIES_PER_MESSAGE);
       }
     }
-    return fullTranslated;
+    return shown;
   }
 
   async function showForm(msg) {
@@ -592,7 +580,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     return msg;
   }
 
-  async function output(msg) {
+  async function output(msg, piece) {
     if (!isPlainObject(msg)) {
       return msg;
     }
@@ -695,6 +683,10 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
         }
       }
 
+      if (piece) {
+        content.text = await translateOutputTextBlock(msgState, content.text, { isChunk: true, sessionId, replay, piece });
+        return piece.signal.aborted ? null : msg;
+      }
       content.text = await renderChunk(msgState, content.text, (text) =>
         translateOutputTextBlock(msgState, text, { isChunk: true, sessionId, replay })
       );
@@ -727,7 +719,8 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
       update.content[0].type === 'text' &&
       typeof update.content[0].text === 'string'
     ) {
-      const mergedHit = lruGet(msgState.mergedCache, update.content[0].text);
+      const mergedHit = msgState.upsert && msgState.rawStream === update.content[0].text
+        ? msgState.translatedStream : lruGet(msgState.mergedCache, update.content[0].text);
       if (mergedHit !== undefined) {
         update.content[0].text = mergedHit;
         return msg;

@@ -130,6 +130,8 @@ export async function runProcess({
     if (prepared?.rewriteOutput)
       responses = new JsonLines(prepared.rewriteOutput, undefined, (message) => send(requests, message), {
         output: true,
+        flush: prepared.flushOutput,
+        cancel: prepared.cancelOutput,
         report,
       });
     if (prepared?.rewriteInput)

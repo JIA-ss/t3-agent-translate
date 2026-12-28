@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { randomUUID } from 'node:crypto';
+import { paragraphEnd } from './chunks.mjs';
 import { delegatedPrefix, deliverCompletions, translatePrompt } from './delegated.mjs';
 import { Batch, LocalReply } from './framing.mjs';
 import { PartialDisplayError } from './protect.mjs';
@@ -99,6 +100,7 @@ export function createClaude({
   failureText = DEFAULT_FAILURE_TEXT,
   directSuggestion = false,
   sessionHint,
+  partialMessages = true,
 } = {}) {
   let suggestion;
   const cancelSuggestion = () => suggestion?.abort();
@@ -150,6 +152,8 @@ export function createClaude({
     }
     state = {
       assistantReplayCache: new Map(),
+      seenMessages: new Set(),
+      snapshots: new Set(),
       lastTopLevelAssistantBlocks: [],
       epoch: 0,
     };
@@ -163,6 +167,9 @@ export function createClaude({
   function resetTurnCaches(sessionKey) {
     const state = turnStates.get(sessionKey);
     if (!state) return;
+    state.stream = undefined;
+    state.seenMessages.clear();
+    state.snapshots.clear();
     state.assistantReplayCache.clear();
     state.lastTopLevelAssistantBlocks = [];
     state.epoch += 1;
@@ -208,16 +215,19 @@ export function createClaude({
     return delivered ?? translatePrompt(text, send);
   }
 
-  async function translateOutputSafe(text, sessionId) {
+  async function translateOutputSafe(text, sessionId, eventId, piece) {
+    if (!text.trim()) return { text, ok: true };
     try {
-      const result = await translate(text, 'out', { sessionId });
+      const meta = eventId ? { sessionId, eventId } : { sessionId };
+      if (piece) meta.signal = piece.signal;
+      const result = await translate(text, 'out', meta);
       if (typeof result !== 'string' || !result.trim() || result === failureText) {
         return { text, ok: false };
       }
       fault = told = undefined;
       return { text: result, ok: true };
     } catch (error) {
-      fault = accountFaults[error?.reason];
+      if (!piece?.signal.aborted) fault = accountFaults[error?.reason];
       if (error instanceof PartialDisplayError) return { text: error.display, ok: false, partial: true };
       return { text, ok: false };
     }
@@ -307,15 +317,38 @@ export function createClaude({
     return null;
   }
 
-  function handleStreamEvent(msg) {
+  // Include any text from the start in the first Markdown scan.
+  function takeInitial(msg) {
+    if (hasParentToolUse(msg)) return;
+    const key = readSessionId(msg) ?? initSessionId ?? UNSCOPED_SESSION;
+    const block = turnStates.get(key)?.stream?.block;
+    if (!block?.buffer || block.index !== msg.event.index) return;
+    const initial = block.buffer;
+    block.buffer = '';
+    return initial;
+  }
+
+  async function handleStreamEvent(msg, piece) {
     const event = msg.event;
     if (!isPlainObject(event)) return msg;
 
     const scope = scopeKeyFor(msg);
-
+    const sessionId = readSessionId(msg) ?? initSessionId;
+    const turn = partialMessages && !hasParentToolUse(msg) ? getTurnState(sessionId ?? UNSCOPED_SESSION) : null;
+    const stream = turn?.stream;
+    const block = stream?.block;
+    const index = event.index;
     switch (event.type) {
       case 'message_start': {
         hiddenTextBlocks.delete(scope);
+        const id = event.message?.id;
+        if (turn) {
+          turn.stream = undefined;
+          if (typeof id === 'string' && id.trim() && event.message.model !== '<synthetic>' && !turn.seenMessages.has(id)) {
+            turn.stream = { id, starts: 0, snapshots: 0 };
+            boundedAdd(turn.seenMessages, id);
+          }
+        }
         if (isPlainObject(event.message) && Array.isArray(event.message.content)) {
           event.message.content = event.message.content.filter(
             (block) => !(isPlainObject(block) && block.type === 'text')
@@ -325,46 +358,73 @@ export function createClaude({
       }
 
       case 'content_block_start': {
-        if (isPlainObject(event.content_block) && event.content_block.type === 'text') {
-          if (typeof event.index === 'number') {
-            getHiddenSet(scope).add(event.index);
-          }
+        if (event.content_block?.type !== 'text') return msg;
+        if (!stream || !Number.isInteger(index) || index < 0) {
+          if (typeof index === 'number') getHiddenSet(scope).add(index);
           return null;
+        }
+        const initial = event.content_block.text;
+        event.content_block.text = '';
+        // T3 numbers starts and snapshots separately. Reserve even an empty
+        // block, but don't stream past a missing snapshot.
+        const ordinal = stream.starts++;
+        if (ordinal === stream.snapshots) {
+          const text = typeof initial === 'string' ? initial : '';
+          stream.block = {
+            index, id: stream.id + ':text:' + ordinal, received: '', shown: '',
+            buffer: text.length > 64000 ? null : text,
+          };
         }
         return msg;
       }
 
       case 'content_block_delta': {
-        // A hidden block has no start, so none of its deltas may be visible.
-        if (event.delta?.type === 'text_delta' || hiddenTextBlocks.get(scope)?.has(event.index)) {
+        if (hiddenTextBlocks.get(scope)?.has(index)) return null;
+        if (event.delta?.type !== 'text_delta') return msg;
+        const text = event.delta.text;
+        if (!block || block.index !== index || block.buffer === null || typeof text !== 'string') return null;
+        if (block.received.length + block.buffer.length + text.length > 64000) {
+          block.buffer = null;
           return null;
         }
+        block.buffer += text;
+        const end = piece ? block.buffer.length : paragraphEnd(block.buffer);
+        if (!end) return null;
+        const part = block.buffer.slice(0, end);
+        block.buffer = block.buffer.slice(end);
+        const result = piece?.code && part === text
+          ? { text, ok: true }
+          : await translateOutputSafe(part, sessionId, block.id + ':' + (block.received.length + part.length), piece);
+        if (piece?.signal.aborted) return null;
+        block.received += part;
+        if (!result.ok) block.failed = true;
+        if (piece?.sentence && result.ok) result.text = result.text.replace(/(?<=[。！？]) +$/, '');
+        if (turn.stream !== stream) return null;
+        block.shown += result.text;
+        event.delta.text = result.text;
         return msg;
       }
 
       case 'content_block_stop': {
+        // The snapshot may follow the stop. Keep the displayed prefix for it.
+        if (block && block.index === index) block.buffer = null;
         const set = hiddenTextBlocks.get(scope);
-        if (set && typeof event.index === 'number' && set.has(event.index)) {
-          set.delete(event.index);
-          if (set.size === 0) {
-            hiddenTextBlocks.delete(scope);
-          }
-          return null;
-        }
-        return msg;
+        if (!set?.delete(index)) return msg;
+        if (!set.size) hiddenTextBlocks.delete(scope);
+        return null;
       }
 
-      case 'message_stop': {
+      case 'message_stop':
         hiddenTextBlocks.delete(scope);
+        if (turn) turn.stream = undefined;
         return msg;
-      }
 
       default:
         return msg;
     }
   }
 
-  async function displayNarration(msg) {
+  async function displayNarration(msg, cache) {
     // Claude can encode a public progress update as a signed thinking block.
     // Only the SDK's explicit narration indexes identify displayable text.
     // Project a fresh display block, never attach a signature to translated
@@ -389,7 +449,13 @@ export function createClaude({
     ) {
       const projected = content.slice();
       for (const i of indexes) {
-        const { text } = await translateOutputSafe(content[i].thinking, resolveSessionId(msg));
+        const source = content[i].thinking;
+        const key = msg.uuid && JSON.stringify(['narration', msg.uuid, i, source]);
+        let text = key && cache.get(key);
+        if (!text) {
+          text = (await translateOutputSafe(source, resolveSessionId(msg))).text;
+          if (key) cacheDisplay(cache, key, text);
+        }
         projected[i] = { type: 'text', text };
       }
       msg = { ...msg, message: { ...msg.message, content: projected } };
@@ -413,6 +479,11 @@ export function createClaude({
     }
   }
 
+  function cacheDisplay(cache, key, text) {
+    if (cache.size >= 128) cache.delete(cache.keys().next().value);
+    cache.set(key, text);
+  }
+
   async function handleAssistant(msg) {
     if (!isPlainObject(msg.message) || !Array.isArray(msg.message.content)) {
       return msg;
@@ -431,10 +502,22 @@ export function createClaude({
     const canUseReplayCache = !isSubagent || typeof msg.parent_tool_use_id === 'string';
     const turnState = getTurnState(cacheSessionKey);
     const startEpoch = turnState.epoch;
+    // A malformed snapshot without an id can only be associated by an
+    // already visible, nonblank prefix from this session.
+    const current = turnState.stream;
+    if (isTopLevel && !msg.message.id && current?.block?.received.trim() &&
+        msg.message.content.some((b) => b?.type === 'text' && typeof b.text === 'string' &&
+          b.text.startsWith(current.block.received))) {
+      msg.message.id = current.id;
+    }
     const msgId =
       typeof msg.message.id === 'string' ? msg.message.id : typeof msg.uuid === 'string' ? msg.uuid : null;
 
     const currentTextEntries = [];
+    const id = msg.message.id;
+    const stream = isTopLevel && turnState.stream?.id === id ? turnState.stream : undefined;
+    const repeated = isTopLevel && !!msg.uuid && turnState.snapshots.has(msg.uuid);
+    if (isTopLevel && msg.uuid) boundedAdd(turnState.snapshots, msg.uuid);
     const synthetic = msg.message.model === '<synthetic>';
     // Claude is answering, so these prompts are part of its conversation. An
     // interrupt or a crash later in the turn no longer removes them from ours.
@@ -449,7 +532,6 @@ export function createClaude({
           block.input = { ...block.input, plan: await display(block.input.plan, sessionId) };
       }
       if (isTopLevel) {
-        const id = msg.message.id;
         if (
           block.type === 'thinking' &&
           id &&
@@ -466,6 +548,16 @@ export function createClaude({
         continue;
       }
 
+      // T3 counts whitespace and synthetic text too, but skips a repeated UUID.
+      let partial;
+      if (isTopLevel && !repeated && id) {
+        boundedAdd(turnState.seenMessages, id);
+        if (stream) {
+          partial = stream.block;
+          stream.block = undefined;
+          if (++stream.snapshots > stream.starts) turnState.stream = undefined;
+        }
+      }
       const source = block.text;
       if (source.trim() === '') {
         continue;
@@ -489,23 +581,35 @@ export function createClaude({
         continue;
       }
 
-      const outcome = await translateOutputSafe(source, sessionId);
-      block.text = outcome.text;
-      currentTextEntries.push({ source, translated: outcome.text });
+      const matches = partial && source.startsWith(partial.received);
+      const rest = matches ? source.slice(partial.received.length) : source;
+      const eventId = partial?.received ? partial.id : translate.remember && msgId;
+      const outcome = await translateOutputSafe(rest, sessionId, eventId);
+      block.text = matches ? partial.shown + outcome.text : outcome.text;
+      if (matches && partial.received && !partial.failed && outcome.ok)
+        await translate.remember?.(sessionId, msgId, source, block.text);
+      currentTextEntries.push({ source, translated: block.text });
 
-      if (cacheKey !== null && turnState.epoch === startEpoch) {
-        if (turnState.assistantReplayCache.size >= 128) {
-          turnState.assistantReplayCache.delete(turnState.assistantReplayCache.keys().next().value);
-        }
-        turnState.assistantReplayCache.set(cacheKey, outcome.text);
-      }
+      if (cacheKey !== null && turnState.epoch === startEpoch)
+        cacheDisplay(turnState.assistantReplayCache, cacheKey, block.text);
     }
 
     if (isTopLevel && currentTextEntries.length > 0 && turnState.epoch === startEpoch) {
-      turnState.lastTopLevelAssistantBlocks = currentTextEntries;
+      if (stream && !repeated) {
+        stream.entries ??= [];
+        stream.entries.push(...currentTextEntries);
+        if (stream.entries.length > 128) stream.entries.splice(0, stream.entries.length - 128);
+      }
+      turnState.lastTopLevelAssistantBlocks = stream?.entries ?? currentTextEntries;
     }
 
-    return displayNarration(msg);
+    const projected = await displayNarration(msg, turnState.assistantReplayCache);
+    // A projected thinking block advances only T3's snapshot counter.
+    if (isTopLevel && projected !== msg && id) {
+      boundedAdd(turnState.seenMessages, id);
+      if (stream) turnState.stream = undefined;
+    }
+    return projected;
   }
 
   async function handleResult(msg) {
@@ -630,6 +734,7 @@ export function createClaude({
   function urgentInput(msg) {
     const kind = msg.type === 'control_request' ? msg.request?.subtype : null;
     if (kind === 'interrupt') {
+      for (const state of turnStates.values()) state.stream = undefined;
       for (const prompt of arriving) withdrawn.add(prompt);
       arriving.clear();
       held?.abort();
@@ -751,6 +856,7 @@ export function createClaude({
       }
       return msg;
     }
+    if (msg?.type === 'control_request' && msg.request?.subtype === 'interrupt') urgentInput(msg);
     arriving.delete(msg);
     if (msg?.type === 'control_response') return handleAnswer(msg);
     if (!carriesUserText(msg) || machineText(msg)) return msg;
@@ -793,13 +899,14 @@ export function createClaude({
     }
   }
   // Replies stay in English during such a fault. Say why, once.
-  async function output(msg) {
-    const shown = await rewrite(msg);
-    if (!fault || fault === told || !shown || msg.type !== 'assistant') return shown;
+  async function output(msg, piece) {
+    const shown = await rewrite(msg, piece);
+    const delta = msg?.type === 'stream_event' && msg.event?.delta?.type === 'text_delta';
+    if (!fault || fault === told || !shown || (!delta && msg.type !== 'assistant')) return shown;
     told = fault;
     return new Batch([notice(fault, readSessionId(msg) ?? initSessionId ?? localSessionId), shown]);
   }
-  async function rewrite(msg) {
+  async function rewrite(msg, piece) {
     if (!isPlainObject(msg)) {
       return msg;
     }
@@ -847,7 +954,7 @@ export function createClaude({
       }
       case 'stream_event':
         if (msg.event?.type === 'message_start' && !hasParentToolUse(msg)) replying = true;
-        return handleStreamEvent(msg);
+        return handleStreamEvent(msg, piece);
       case 'assistant':
         unbound = null;
         opened = true;
@@ -862,5 +969,5 @@ export function createClaude({
     }
   }
 
-  return { input, output, rejectInput, urgentInput, close: cancelSuggestion };
+  return { input, output, takeInitial, rejectInput, urgentInput, close: cancelSuggestion };
 }

@@ -162,7 +162,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   }
   // Translate masked text unit by unit. Returns the masked translation of every
   // unit, or null for units without a usable one.
-  async function translateUnits(units, { inbound, lang, context, checks, signal, needed }) {
+  async function translateUnits(units, { inbound, lang, context, checks, signal, needed, streaming }) {
     const kind = inbound ? 'input' : 'output';
     const pending = [...units.keys()].filter((i) => needed(units[i].core));
     const done = units.map((unit) => unit.core);
@@ -244,10 +244,14 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       size += direct[i].length + 2;
     }
     const failed = [];
-    await pool(batches, 4, async (batch) => {
+    const accepted = new Map();
+    const earlier = [];
+    await pool(batches, streaming ? 1 : 4, async (batch) => {
+      signal?.throwIfAborted();
       const source = batch.map((i) => direct[i]).join('\n\n');
       try {
-        const answer = await request(context ? context(source) : alone(source), undefined, kind, signal);
+        const messages = context ? context(source, earlier) : alone(source);
+        const answer = await request(messages, undefined, kind, signal);
         const parts = batch.length === 1 ? [answer] : answer.split(/\r?\n[ \t]*(?:\r?\n[ \t]*)+/);
         if (parts.length !== batch.length) throw new BadAnswer('layout mismatch');
         for (const [n, i] of batch.entries()) {
@@ -265,6 +269,10 @@ export function makeTranslator(settings, fetchImpl = fetch) {
             failed.push([i, null]);
           }
         }
+        if (streaming && batch.every((i) => done[i] !== null) && !hasCredential(answer)) {
+          accepted.set(batch, answer);
+          earlier.push(messages.at(-1), { role: 'assistant', content: answer });
+        }
       } catch (error) {
         if (error instanceof TranslationUnavailable) outage = error;
         else {
@@ -276,7 +284,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     await pool(failed, 4, async ([i, best]) => {
       done[i] = outage ? best : await repair(units[i].core, best);
     });
-    return { done, outage, reason: reasons.at(-1), partial, attempted: pending.length, batches, direct };
+    return { done, outage, reason: reasons.at(-1), partial, attempted: pending.length, batches, direct, accepted };
   }
 
   async function run(text, dir, tx, meta = {}) {
@@ -312,6 +320,20 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const forward = version + hash;
     const event = meta.eventId ? digest(String(meta.eventId)) : null;
     if (tx && (meta.replay || event)) {
+      // Whole streamed replies live only in the archive. Rebind protected
+      // spans from this exact source instead of storing them a second time.
+      const displayKey = 'display-v1:' + hash;
+      const whole = !inbound && !meta.plain && tx.state.archive.findLast(
+        (p) => p.hash === displayKey && (event ? p.event === event : meta.replay)
+      );
+      if (whole) {
+        try {
+          const parts = JSON.parse(whole.target);
+          return format(parts.map((part) => typeof part === 'number' ? originals[part].literal : part).join(''));
+        } catch {
+          // Ignore corrupt or incompatible local entries.
+        }
+      }
       const reverseOf = (p) => p.reverse === forward || p.reverse === hash;
       const exact = (p) => p.hash === forward || p.hash === 'keyed-v3:' + hash || reverseOf(p);
       const pairs = tx.state.archive.concat(tx.state.pairs);
@@ -359,16 +381,18 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       // Pending replies can refer to this input, but never expose an
       // unacknowledged turn to another request or to durable storage.
       const history = prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
-      context = (part) => [...history, { role: 'user', content: finalRequest(lang, part) }];
+      context = (part, earlier) => [...history, ...earlier, { role: 'user', content: finalRequest(lang, part) }];
     }
-    const { done, outage, reason, partial, attempted, batches, direct } = await translateUnits(units, {
+    const { done, outage, reason, partial, attempted, batches, direct, accepted } = await translateUnits(units, {
       inbound,
       lang,
       context,
       checks: guard,
+      streaming: !inbound && !!meta.signal,
       signal: meta.signal,
       needed,
     });
+    meta.signal?.throwIfAborted();
     const missing = done.filter((value) => value === null).length;
     const join = (values) => units.map((unit, i) => unit.before + values[i] + unit.after).join('');
     if (missing) {
@@ -383,7 +407,10 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     if (tx && !hasCredential(result)) {
       const answers = done.map(show);
       const target = join(answers);
-      const sent = batches.map((batch) => [direct, answers].map((all) => batch.map((i) => all[i]).join('\n\n')));
+      const sent = batches.map((batch) => [
+        batch.map((i) => direct[i]).join('\n\n'),
+        accepted.get(batch) ?? batch.map((i) => answers[i]).join('\n\n'),
+      ]);
       const record = {
         source,
         role,
@@ -453,6 +480,30 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       pending.delete(id);
     }
   };
+  if (history)
+    translate.remember = (sessionId, eventId, source, display) =>
+      history.use(sessionId, (tx) => {
+        if (!tx || !source.trim()) return;
+        const hash = 'display-v1:' + digest('out\0' + source.trim());
+        const event = eventId ? digest(String(eventId)) : null;
+        if (tx.state.archive.some((p) => p.hash === hash && p.event === event)) return;
+        const parts = [];
+        let rest = display.trim();
+        // Hidden blocks stay local to the caller, including fenced code,
+        // credentials and embedded media. Save only their source positions.
+        for (const [i, entry] of protect(source).originals.entries()) {
+          if (!entry.hidden) continue;
+          const at = rest.indexOf(entry.literal);
+          if (at < 0) return;
+          parts.push(rest.slice(0, at), i);
+          rest = rest.slice(at + entry.literal.length);
+        }
+        parts.push(rest);
+        if (parts.some((part) => typeof part === 'string' && hasCredential(part))) return;
+        const target = JSON.stringify(parts);
+        rememberReplay(tx.state, [{ role: 'assistant', hash, event, source: '', target }]);
+        tx.dirty = true;
+      }).catch(() => {});
   // Claude may assign its first session ID only after reading the first input.
   // Retain records locally until the adapter observes an unambiguous init.
   if (history)

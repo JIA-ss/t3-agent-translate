@@ -320,10 +320,10 @@ describe('output translation, partial hiding, thinking, tools, and deduplication
     assert.equal(outputs[2].event.delta.thinking, 'Step 1');
     assert.equal(outputs[3].event.delta.signature, 'sig_1');
     assert.equal(outputs[4].event.type, 'content_block_stop');
-    assert.equal(outputs[5], null);
+    assert.deepEqual(outputs[5].event.content_block, { type: 'text', text: '' });
     assert.equal(outputs[6], null);
     assert.equal(outputs[7], null);
-    assert.equal(outputs[8], null);
+    assert.equal(outputs[8].event.type, 'content_block_stop');
     assert.equal(outputs[9].event.content_block.type, 'tool_use');
     assert.equal(outputs[10].event.delta.partial_json, '{"path":"a.js"}');
     assert.equal(outputs[11].event.type, 'content_block_stop');

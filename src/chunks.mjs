@@ -1,58 +1,23 @@
-import { Batch } from './framing.mjs';
+import { streamOutput } from './stream.mjs';
 
-// Treat the terminal reply to session/prompt as a flush barrier. An ACP
-// client must see the translated text before it considers that turn done.
 export function groupChunks(adapter) {
-  let pending;
-  async function drain() {
-    if (!pending) return null;
-    const msg = pending;
-    pending = null;
-    const original = msg.params.update.content.text;
-    try {
-      const out = await adapter.output(msg);
-      if (out?.params?.update?.content?.type === 'text') {
-        const text = out.params.update.content.text;
-        if (typeof text !== 'string' || (original.trim().length > 0 && text.trim().length === 0)) {
-          out.params.update.content.text = original;
-        }
-      }
-      return out;
-    } catch {
-      msg.params.update.content.text = original;
-      return msg;
-    }
+  return { input: adapter.input, ...streamOutput('antigravity', adapter) };
+}
+
+// A blank line inside a fence belongs to the code, including in lists and quotes.
+export function paragraphEnd(text) {
+  if (!/\n[ \t]*\r?\n/.test(text)) return 0;
+  let fence = '', end = 0;
+  const lines = /^(?:[ \t]*\r?|[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t][ \t>]*)?(`{3,}|~{3,})([^\n]*))\n/gm;
+  for (const match of text.matchAll(lines)) {
+    const [line, marker, info] = match;
+    if (!marker) {
+      if (!fence && match.index) end = match.index + line.length;
+    } else if (fence) {
+      if (marker.startsWith(fence) && !info.trim()) fence = '';
+    } else if (!marker.startsWith('`') || !info.includes('`')) fence = marker;
   }
-  return {
-    input: adapter.input,
-    async output(msg) {
-      const update = msg?.method === 'session/update' ? msg.params?.update : null;
-      const isText =
-        update?.sessionUpdate === 'agent_message_chunk' &&
-        !adapter.passthrough?.(msg) &&
-        update.content?.type === 'text' &&
-        typeof update.content.text === 'string';
-      const list = [];
-      if (
-        pending &&
-        (!isText ||
-          pending.params.sessionId !== msg.params.sessionId ||
-          pending.params.update.messageId !== update.messageId)
-      ) {
-        list.push(await drain());
-      }
-      if (isText) {
-        if (!pending) pending = msg;
-        else pending.params.update.content.text += update.content.text;
-        const s = pending.params.update.content.text;
-        if (s.length > 32000 || s.endsWith('\n\n')) {
-          list.push(await drain());
-        }
-      } else list.push(await adapter.output(msg));
-      const messages = list.filter(Boolean);
-      return messages.length > 1 ? new Batch(messages) : (messages[0] ?? null);
-    },
-  };
+  return end;
 }
 
 // A tool notification or the size limit can flush half of a code block. Leave
