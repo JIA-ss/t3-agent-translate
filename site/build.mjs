@@ -54,6 +54,31 @@ const clis = [
   ['antigravity', 'Antigravity', true],
 ];
 
+function replay(rows, text) {
+  const composer = `<div class="composer" aria-hidden="true" lang="zh-CN">
+                    <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
+                  </div>`;
+  return rows.map(({ kind, zh, en }, i) => `<li class="exchange ${kind}">
+              <div class="machine cream">
+                <h3><i></i>${escape(text.you)}</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN">${prose(zh)}</div>${kind === 'in' || i === rows.length - 1 ? '\n                  ' + composer : ''}
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                ${coil(3)}
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>${escape(text.agent)}</h3>
+                <div class="tube">
+                  <b>${escape(text[kind])}</b>
+                  <div class="message" lang="en">${prose(en)}</div>
+                </div>
+              </div>
+            </li>`).join('\n            ');
+}
+
 function page(lang, text, all, agent, demo) {
   const setup = `${repo}/blob/main/${text.docs}#${text.setupAnchor}`;
   const release = repo + '/releases/latest';
@@ -143,34 +168,19 @@ ${all.map(([code, other]) => `    <link rel="alternate" hreflang="${code}" href=
     <main>
       <section class="night" id="demo">
         <div class="wrap">
-          <div class="heading">
-            <h2>${escape(text.demo.title)}</h2>
-            <p>${escape(text.demo.lead)}</p>
-          </div>
-          <div class="pair">
-            <figure class="machine cream">
-              <figcaption><i></i>${text.demo.you}</figcaption>
-              <div class="tube">
-                <video id="film" controls muted playsinline preload="none" width="1080" height="1080" poster="assets/demo-poster.webp" aria-label="${escape(text.demo.play)}">
-                  <source src="assets/demo.mp4" type="video/mp4" />
-                </video>
-              </div>
-            </figure>
-            ${coil(4)}
-            <div class="machine blue">
-              <h3><i></i>${text.demo.agent}</h3>
-              <ol class="log" id="log">
-                ${demo.steps
-                  .map(
-                    (step, i) => `<li data-at="${step.at}" data-from="${step.from ?? step.at}">
-                  <button type="button">${text.demo.steps[i]}</button>
-                  <div lang="en"><b lang="${lang}">${text.demo[step.kind]}</b>${prose(step.text)}</div>
-                </li>`
-                  )
-                  .join('\n                ')}
-              </ol>
+          <div class="demo-head">
+            <div class="heading">
+              <h2>${escape(text.demo.title)}</h2>
+              <p>${escape(text.demo.lead)}</p>
             </div>
+            <button hidden class="key" id="playback" data-play-label="${escape(text.demo.play)}" data-pause-label="${escape(text.demo.pause)}">
+              ${icon.play}<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
+              <span></span>
+            </button>
           </div>
+          <ol class="pair">
+            ${replay(demo, text.demo)}
+          </ol>
           <p class="note">${escape(text.demo.note)}</p>
         </div>
       </section>

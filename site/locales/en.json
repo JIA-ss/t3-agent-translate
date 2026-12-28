@@ -17,15 +17,15 @@
   },
   "languages": { "en": "English", "ja": "Japanese", "ko": "Korean", "de": "German", "fr": "French", "es": "Spanish", "pt": "Portuguese", "ru": "Russian" },
   "demo": {
-    "title": "One real conversation",
-    "lead": "The cream screen shows T3 Code. The blue one shows the text the agent received and wrote at the same moment.",
+    "title": "One real conversation, both sides",
+    "lead": "On the cream screen, what you type and read in T3. On the blue screen, what the agent receives and writes at the same moment.",
     "you": "What you see in T3",
     "agent": "The agent’s side",
-    "play": "Play the demo video",
-    "steps": ["You ask in Chinese", "The agent answers in English and changes nothing", "You ask for the fix", "Fixed, and the tests pass"],
+    "play": "Play demo",
+    "pause": "Pause demo",
     "in": "Received",
     "out": "Wrote",
-    "note": "Recorded with the real T3 Code, plugin and Codex. Waiting time is shortened. The sample project is made up."
+    "note": "Texts from a real conversation with T3 Code, the plugin and Codex, replayed here with shorter waits. The sample project is made up."
   },
   "phone": {
     "title": "Chinese on your phone too",

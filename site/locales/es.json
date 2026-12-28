@@ -17,15 +17,15 @@
   },
   "languages": { "en": "inglés", "ja": "japonés", "ko": "coreano", "de": "alemán", "fr": "francés", "es": "español", "pt": "portugués", "ru": "ruso" },
   "demo": {
-    "title": "Una conversación real",
-    "lead": "La pantalla crema muestra T3 Code y la azul, el texto que el agente recibe y escribe en ese momento.",
+    "title": "Una conversación real desde ambos lados",
+    "lead": "La pantalla de color crema muestra lo que escribes y lees en T3. La azul muestra lo que el agente recibe y escribe en ese mismo momento.",
     "you": "Lo que ves en T3",
     "agent": "El lado del agente",
-    "play": "Reproducir el vídeo de la demo",
-    "steps": ["Preguntas en chino", "El agente responde en inglés y no cambia nada", "Le pides que lo arregle", "Arreglado, y las pruebas pasan"],
+    "play": "Reproducir demo",
+    "pause": "Pausar demo",
     "in": "Recibido",
     "out": "Escrito",
-    "note": "Grabado con T3 Code, el complemento y Codex reales. Las esperas están acortadas. El proyecto de ejemplo es ficticio."
+    "note": "Los textos son de una conversación real con T3 Code, el complemento y Codex. Hemos acortado las esperas para esta reproducción. El proyecto de ejemplo es ficticio."
   },
   "phone": {
     "title": "También en chino en el móvil",

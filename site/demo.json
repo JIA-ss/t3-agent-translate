@@ -1,26 +1,22 @@
-{
-  "steps": [
-    {
-      "at": 4.76,
-      "from": 0,
-      "kind": "in",
-      "text": "Only check `src/price.ts` and find out why the amount after the discount is wrong. Do not modify any files yet."
-    },
-    {
-      "at": 6.95,
-      "kind": "out",
-      "text": "- **Cause:** `discountedTotal` rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.\n- **Example:** `1998 × 85% = 1698.3`; rounding to `1698` then multiplying by `3` gives `5094` cents, versus expected `5095` when rounding the line total once."
-    },
-    {
-      "at": 13.88,
-      "from": 11.4,
-      "kind": "in",
-      "text": "Fix it, then run the tests."
-    },
-    {
-      "at": 16.72,
-      "kind": "out",
-      "text": "- **Fix:** Round the discounted line total once after multiplying by quantity.\n- **Tests:** `node --test` passed; 3 tests, 0 failures."
-    }
-  ]
-}
+[
+  {
+    "kind": "in",
+    "zh": "只检查 `src/price.ts`，找出打折后金额不对的原因。先不要修改文件。",
+    "en": "Only check `src/price.ts` and find out why the amount after the discount is wrong. Do not modify any files yet."
+  },
+  {
+    "kind": "out",
+    "zh": "- **原因：** `discountedTotal` 先将折后单价四舍五入，再乘以数量，导致每个单位都丢失了不足一分的小数额。\n- **示例：** `1998 × 85% = 1698.3`；四舍五入到 `1698` 再乘以 `3` 后得到 `5094` 分，而只在行总额上四舍五入一次时，预期得到 `5095` 分。",
+    "en": "- **Cause:** `discountedTotal` rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.\n- **Example:** `1998 × 85% = 1698.3`; rounding to `1698` then multiplying by `3` gives `5094` cents, versus expected `5095` when rounding the line total once."
+  },
+  {
+    "kind": "in",
+    "zh": "修好它，然后跑一遍测试。",
+    "en": "Fix it, then run the tests."
+  },
+  {
+    "kind": "out",
+    "zh": "- **修复：** 在乘以数量之后，对折后的行总额进行一次性四舍五入。\n- **测试：** `node --test` 已通过；3 个测试，0 个失败。",
+    "en": "- **Fix:** Round the discounted line total once after multiplying by quantity.\n- **Tests:** `node --test` passed; 3 tests, 0 failures."
+  }
+]

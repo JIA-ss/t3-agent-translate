@@ -17,15 +17,15 @@
   },
   "languages": { "en": "Englisch", "ja": "Japanisch", "ko": "Koreanisch", "de": "Deutsch", "fr": "Französisch", "es": "Spanisch", "pt": "Portugiesisch", "ru": "Russisch" },
   "demo": {
-    "title": "Ein echtes Gespräch",
-    "lead": "Der cremefarbene Bildschirm zeigt T3 Code, der blaue den Text, den der Agent im selben Moment erhält und schreibt.",
+    "title": "Ein echtes Gespräch aus beiden Perspektiven",
+    "lead": "Der cremefarbene Bildschirm zeigt, was du in T3 eingibst und liest. Auf dem blauen siehst du, was der Agent im selben Moment erhält und schreibt.",
     "you": "Deine Ansicht in T3",
     "agent": "Die Seite des Agenten",
-    "play": "Demovideo abspielen",
-    "steps": ["Du fragst auf Chinesisch", "Der Agent antwortet auf Englisch und ändert nichts", "Du bittest um die Korrektur", "Behoben, die Tests laufen durch"],
+    "play": "Demo abspielen",
+    "pause": "Demo pausieren",
     "in": "Erhalten",
     "out": "Geschrieben",
-    "note": "Aufgenommen mit dem echten T3 Code, Plugin und Codex. Wartezeiten sind gekürzt. Das Beispielprojekt ist erfunden."
+    "note": "Hier siehst du die Texte eines echten Gesprächs mit T3 Code, dem Plugin und Codex. Für die Wiedergabe haben wir die Wartezeiten verkürzt. Das Beispielprojekt ist erfunden."
   },
   "phone": {
     "title": "Auch am Handy auf Chinesisch",

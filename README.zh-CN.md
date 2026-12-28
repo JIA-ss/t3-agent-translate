@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://jia-ss.github.io/t3-agent-translate/">项目主页</a> ·
-  <a href="https://jia-ss.github.io/t3-agent-translate/#demo">演示视频</a> ·
+  <a href="https://jia-ss.github.io/t3-agent-translate/#demo">对话回放</a> ·
   <a href="#接入步骤">快速安装</a> ·
   <a href="https://github.com/JIA-ss/t3-agent-translate/releases/latest">下载</a> ·
   <a href="README.md">English</a>
@@ -23,16 +23,11 @@
 
 插件运行在 [T3 Code](https://t3.codes) 所在的电脑上。你可以沿用现有的登录和 CLI，选择本地或云端翻译服务。输入可以混用多种语言。智能体默认用英文工作，另支持日、韩、德、法、西、葡、俄七种语言。回复统一显示为简体中文。
 
-| 对话 | 你在 T3 看到的 | 智能体收到或发出的 |
-| --- | --- | --- |
-| 提问 | 只检查 `main.ts`，不要修改文件。 | Only inspect `main.ts`. Do not modify any files. |
-| 回复 | 我在 `main.ts` 里发现了一个未使用的变量。文件未改动。 | I found an unused variable in `main.ts`. No files were changed. |
-
 <p align="center">
-  <a href="https://jia-ss.github.io/t3-agent-translate/#demo"><img src="docs/assets/demo.webp" width="620" alt="T3 Code 对话录屏：用中文提了两个要求，回复都是中文"></a>
+  <a href="https://jia-ss.github.io/t3-agent-translate/#demo"><img src="docs/assets/demo-zh.webp" width="100%" alt="左边是 T3 里的中文对话，右边是 Codex 排查并修复舍入错误时收到和写出的英文原文"></a>
 </p>
 
-这是 T3 Code 配合插件和 Codex 的实录，等待时间已剪短。[项目主页](https://jia-ss.github.io/t3-agent-translate/#demo)会同步显示智能体收到和写出的英文原文。
+左边是你在 T3 里看到的中文，右边是 Codex 收到和写出的英文原文。文字取自 T3 Code、插件和 Codex 的一次真实对话，回放时缩短了等待。示例项目是虚构的。
 
 > [!IMPORTANT]
 > **翻译服务会收到对话正文，包括行内代码、路径和链接。** 围栏代码块和缩进代码块不会发给翻译服务。启用上下文后，还可能发送历史原文和摘要。项目规则、工具结果、文件和审批仍有各自的传输路径。敏感对话建议选用本地翻译服务，切勿粘贴密钥。[查看行为和限制](#行为和限制)

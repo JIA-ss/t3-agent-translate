@@ -72,43 +72,104 @@
     <main>
       <section class="night" id="demo">
         <div class="wrap">
-          <div class="heading">
-            <h2>Une vraie conversation</h2>
-            <p>L’écran crème montre T3 Code, l’écran bleu le texte que l’agent reçoit et écrit au même moment.</p>
-          </div>
-          <div class="pair">
-            <figure class="machine cream">
-              <figcaption><i></i>Ce que vous voyez dans T3</figcaption>
-              <div class="tube">
-                <video id="film" controls muted playsinline preload="none" width="1080" height="1080" poster="assets/demo-poster.webp" aria-label="Lire la vidéo de démonstration">
-                  <source src="assets/demo.mp4" type="video/mp4" />
-                </video>
-              </div>
-            </figure>
-            <svg class="coil" viewBox="0 0 92 32" width="92" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0L58.2 5.2L56.1 8.5L55.4 13.3L56.5 18.7L59.3 23.5L63.5 26.8L68.5 28.0L73.5 26.8L77.7 23.5L80.5 18.7L81.6 13.3L80.9 8.5L78.8 5.2L76.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0L58.2 5.2L56.1 8.5L55.4 13.3L56.5 18.7L59.3 23.5L63.5 26.8L68.5 28.0L73.5 26.8L77.7 23.5L80.5 18.7L81.6 13.3L80.9 8.5L78.8 5.2L76.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
-            <div class="machine blue">
-              <h3><i></i>Du côté de l’agent</h3>
-              <ol class="log" id="log">
-                <li data-at="4.76" data-from="0">
-                  <button type="button">Vous posez la question en chinois</button>
-                  <div lang="en"><b lang="fr">Reçu</b><p>Only check <code>src/price.ts</code> and find out why the amount after the discount is wrong. Do not modify any files yet.</p></div>
-                </li>
-                <li data-at="6.95" data-from="6.95">
-                  <button type="button">L’agent répond en anglais et ne modifie rien</button>
-                  <div lang="en"><b lang="fr">Écrit</b><ul><li><strong>Cause:</strong> <code>discountedTotal</code> rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.</li><li><strong>Example:</strong> <code>1998 × 85% = 1698.3</code>; rounding to <code>1698</code> then multiplying by <code>3</code> gives <code>5094</code> cents, versus expected <code>5095</code> when rounding the line total once.</li></ul></div>
-                </li>
-                <li data-at="13.88" data-from="11.4">
-                  <button type="button">Vous demandez la correction</button>
-                  <div lang="en"><b lang="fr">Reçu</b><p>Fix it, then run the tests.</p></div>
-                </li>
-                <li data-at="16.72" data-from="16.72">
-                  <button type="button">Corrigé, les tests passent</button>
-                  <div lang="en"><b lang="fr">Écrit</b><ul><li><strong>Fix:</strong> Round the discounted line total once after multiplying by quantity.</li><li><strong>Tests:</strong> <code>node --test</code> passed; 3 tests, 0 failures.</li></ul></div>
-                </li>
-              </ol>
+          <div class="demo-head">
+            <div class="heading">
+              <h2>Une vraie conversation des deux côtés</h2>
+              <p>L’écran crème montre ce que vous tapez et lisez dans T3. L’écran bleu montre ce que l’agent reçoit et écrit au même moment.</p>
             </div>
+            <button hidden class="key" id="playback" data-play-label="Lire la démo" data-pause-label="Mettre en pause">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 4v16l13-8z" /></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M5 4h5v16H5zm9 0h5v16h-5z"/></svg>
+              <span></span>
+            </button>
           </div>
-          <p class="note">Enregistré avec les vrais T3 Code, extension et Codex. Les temps d’attente sont raccourcis. Le projet d’exemple est fictif.</p>
+          <ol class="pair">
+            <li class="exchange in">
+              <div class="machine cream">
+                <h3><i></i>Ce que vous voyez dans T3</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN"><p>只检查 <code>src/price.ts</code>，找出打折后金额不对的原因。先不要修改文件。</p></div>
+                  <div class="composer" aria-hidden="true" lang="zh-CN">
+                    <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
+                  </div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>Du côté de l’agent</h3>
+                <div class="tube">
+                  <b>Reçu</b>
+                  <div class="message" lang="en"><p>Only check <code>src/price.ts</code> and find out why the amount after the discount is wrong. Do not modify any files yet.</p></div>
+                </div>
+              </div>
+            </li>
+            <li class="exchange out">
+              <div class="machine cream">
+                <h3><i></i>Ce que vous voyez dans T3</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN"><ul><li><strong>原因：</strong> <code>discountedTotal</code> 先将折后单价四舍五入，再乘以数量，导致每个单位都丢失了不足一分的小数额。</li><li><strong>示例：</strong> <code>1998 × 85% = 1698.3</code>；四舍五入到 <code>1698</code> 再乘以 <code>3</code> 后得到 <code>5094</code> 分，而只在行总额上四舍五入一次时，预期得到 <code>5095</code> 分。</li></ul></div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>Du côté de l’agent</h3>
+                <div class="tube">
+                  <b>Écrit</b>
+                  <div class="message" lang="en"><ul><li><strong>Cause:</strong> <code>discountedTotal</code> rounds the discounted unit price before multiplying by quantity, losing fractional cents on each unit.</li><li><strong>Example:</strong> <code>1998 × 85% = 1698.3</code>; rounding to <code>1698</code> then multiplying by <code>3</code> gives <code>5094</code> cents, versus expected <code>5095</code> when rounding the line total once.</li></ul></div>
+                </div>
+              </div>
+            </li>
+            <li class="exchange in">
+              <div class="machine cream">
+                <h3><i></i>Ce que vous voyez dans T3</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN"><p>修好它，然后跑一遍测试。</p></div>
+                  <div class="composer" aria-hidden="true" lang="zh-CN">
+                    <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
+                  </div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>Du côté de l’agent</h3>
+                <div class="tube">
+                  <b>Reçu</b>
+                  <div class="message" lang="en"><p>Fix it, then run the tests.</p></div>
+                </div>
+              </div>
+            </li>
+            <li class="exchange out">
+              <div class="machine cream">
+                <h3><i></i>Ce que vous voyez dans T3</h3>
+                <div class="tube">
+                  <div class="message" lang="zh-CN"><ul><li><strong>修复：</strong> 在乘以数量之后，对折后的行总额进行一次性四舍五入。</li><li><strong>测试：</strong> <code>node --test</code> 已通过；3 个测试，0 个失败。</li></ul></div>
+                  <div class="composer" aria-hidden="true" lang="zh-CN">
+                    <span></span><svg viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></svg>
+                  </div>
+                </div>
+              </div>
+              <div class="wire" aria-hidden="true">
+                <svg class="coil" viewBox="0 0 77 32" width="77" height="32" aria-hidden="true"><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#a33308" stroke-width="8" /><path d="M16.0 4.0L13.2 5.2L11.1 8.5L10.4 13.3L11.5 18.7L14.3 23.5L18.5 26.8L23.5 28.0L28.5 26.8L32.7 23.5L35.5 18.7L36.6 13.3L35.9 8.5L33.8 5.2L31.0 4.0L28.2 5.2L26.1 8.5L25.4 13.3L26.5 18.7L29.3 23.5L33.5 26.8L38.5 28.0L43.5 26.8L47.7 23.5L50.5 18.7L51.6 13.3L50.9 8.5L48.8 5.2L46.0 4.0L43.2 5.2L41.1 8.5L40.4 13.3L41.5 18.7L44.3 23.5L48.5 26.8L53.5 28.0L58.5 26.8L62.7 23.5L65.5 18.7L66.6 13.3L65.9 8.5L63.8 5.2L61.0 4.0" stroke="#f0601f" stroke-width="5.5" /></svg>
+                <svg class="packet" viewBox="0 0 24 18"><rect x="1" y="1" width="22" height="16" rx="3"/><path d="M2 3l10 7 10-7"/></svg>
+              </div>
+              <div class="machine blue">
+                <h3><i></i>Du côté de l’agent</h3>
+                <div class="tube">
+                  <b>Écrit</b>
+                  <div class="message" lang="en"><ul><li><strong>Fix:</strong> Round the discounted line total once after multiplying by quantity.</li><li><strong>Tests:</strong> <code>node --test</code> passed; 3 tests, 0 failures.</li></ul></div>
+                </div>
+              </div>
+            </li>
+          </ol>
+          <p class="note">Les textes proviennent d’une vraie conversation avec T3 Code, l’extension et Codex. Nous avons raccourci les temps d’attente pour cette reconstitution. Le projet est fictif.</p>
         </div>
       </section>
       <section class="wrap phones">

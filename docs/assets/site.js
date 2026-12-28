@@ -44,33 +44,135 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
   }, 1700);
 }
 
-// Demo: the agent's text follows the film, and each step jumps to its moment.
-const film = byId('film');
-const log = byId('log');
-const steps = [...log.children];
-function follow() {
-  const now = steps.findLastIndex((step) => film.currentTime >= Number(step.dataset.at));
-  steps.forEach((step, i) => {
-    step.classList.toggle('past', i < now);
-    if (step.classList.toggle('now', i === now) && log.scrollHeight > log.clientHeight && log.dataset.at !== String(i)) {
-      log.dataset.at = i;
-      log.scrollTo({ top: step.offsetTop - log.offsetTop - 10 });
-    }
+// Keep every word in the accessibility tree and in its final position.
+function words(message) {
+  const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  return nodes.flatMap((node) => {
+    const parts = node.data.match(/\s*\S+\s*|\s+/g).map((word) => {
+      const span = document.createElement('span');
+      span.textContent = word;
+      return span;
+    });
+    node.replaceWith(...parts);
+    return parts;
   });
 }
-film.addEventListener('play', () => log.classList.add('playing'));
-film.addEventListener('ended', () => log.classList.remove('playing'));
-film.addEventListener('timeupdate', follow);
-film.addEventListener('seeking', follow);
-steps.forEach((step) =>
-  step.querySelector('button').addEventListener('click', () => {
-    const start = () => (film.currentTime = Number(step.dataset.from) + 0.01);
-    if (film.readyState) start();
-    else film.addEventListener('loadedmetadata', start, { once: true });
-    film.play();
-  })
-);
-document.querySelector('[data-play]').addEventListener('click', () => film.play());
+
+const pair = document.querySelector('.pair');
+const playback = byId('playback');
+const desktopDraft = pair.querySelector('.out .composer span');
+const rows = [...pair.children].map((row) => {
+  const [zh, en] = row.querySelectorAll('.message');
+  const input = row.classList.contains('in');
+  return {
+    row, zh, en, input,
+    draft: input ? zh.textContent : '',
+    parts: input ? [] : [...en.querySelectorAll('li')].map((li) => ({ li, spans: words(li) })),
+    label: row.querySelector('.blue b'),
+    packet: row.querySelector('.packet'),
+    composer: row.querySelector('.composer span'),
+  };
+});
+
+// Reserve space even when the draft wraps onto another line.
+for (const { composer, draft } of rows) {
+  if (composer) composer.parentElement.dataset.space = draft || rows[0].draft;
+}
+
+function setDraft(span, text) {
+  if (span.textContent !== text) span.textContent = text;
+}
+
+// Times in ms: start, send or finish writing, delivery, end of highlight.
+const timeline = [
+  [0, 3000, 3900, 4800],
+  [4800, 9100, 10000, 11300],
+  [11300, 13000, 13900, 14700],
+  [14700, 17100, 18000, 18600],
+];
+const duration = 22000;
+function renderDemo(time) {
+  let draft = '';
+  rows.forEach(({ row, zh, en, input, parts, label, packet, composer, draft: text }, i) => {
+    const [start, send, arrive, end] = timeline[i];
+    const active = time >= start && time < end;
+    const progress = (time - send) / (arrive - send);
+    row.classList.toggle('active', active);
+    const moving = progress >= 0 && progress < 1;
+    packet.style.opacity = moving ? 1 : 0;
+    packet.style.setProperty('--progress', moving ? (input ? progress : 1 - progress) * 100 + '%' : '50%');
+    zh.style.opacity = time >= (input ? send : arrive) ? 1 : 0;
+    label.style.opacity = time >= (input ? arrive : start) ? 1 : 0;
+    if (input) {
+      en.style.opacity = time >= arrive ? 1 : 0;
+      const count = Math.ceil(text.length * (time - start) / (send - start - 300));
+      const typing = active && time < send;
+      row.classList.toggle('typing', typing);
+      if (typing) draft = text.slice(0, count);
+      setDraft(composer, typing ? draft : '');
+    } else {
+      const write = start + 700;
+      row.classList.toggle('working', time >= start && time < write);
+      const total = parts.reduce((sum, part) => sum + part.spans.length, 0);
+      let count = Math.ceil(total * (time - write) / (send - write - 200));
+      for (const { li, spans } of parts) {
+        li.style.opacity = count > 0 ? 1 : 0;
+        spans.forEach((span, index) => (span.style.opacity = index < count ? 1 : 0));
+        count -= spans.length;
+      }
+    }
+  });
+  setDraft(desktopDraft, draft);
+}
+
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+let playing = !reduced.matches;
+let visible = false;
+let elapsed = playing ? 0 : duration;
+let frame, last;
+function tick(now) {
+  elapsed = (elapsed + Math.max(0, now - last)) % duration;
+  last = now;
+  renderDemo(elapsed);
+  frame = requestAnimationFrame(tick);
+}
+function syncDemo() {
+  cancelAnimationFrame(frame);
+  playback.querySelector('span').textContent = playing ? playback.dataset.pauseLabel : playback.dataset.playLabel;
+  playback.classList.toggle('running', playing);
+  renderDemo(elapsed);
+  if (playing && visible && !document.hidden) {
+    last = performance.now();
+    frame = requestAnimationFrame(tick);
+  }
+}
+function restart() {
+  elapsed = 0;
+  playing = true;
+  syncDemo();
+}
+playback.hidden = false;
+playback.addEventListener('click', () => {
+  if (elapsed === duration) return restart();
+  playing = !playing;
+  syncDemo();
+});
+document.querySelector('[data-play]').addEventListener('click', restart);
+document.addEventListener('visibilitychange', syncDemo);
+reduced.addEventListener('change', () => {
+  if (reduced.matches) {
+    playing = false;
+    elapsed = duration;
+    syncDemo();
+  }
+});
+new IntersectionObserver(([entry]) => {
+  visible = entry.isIntersecting;
+  syncDemo();
+}).observe(pair);
+syncDemo();
 
 // Install command
 const commands = document.querySelectorAll('[data-cli]');
