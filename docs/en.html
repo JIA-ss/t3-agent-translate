@@ -125,22 +125,22 @@
       <section class="pale" id="privacy">
         <div class="wrap">
           <div class="heading">
-            <h2>Code is covered before translation</h2>
-            <p>Code, paths, links and anything that looks like a key become placeholders and return unchanged afterwards. Detection is best effort, so use a local translator for sensitive work.</p>
+            <h2>What the translator gets</h2>
+            <p>Chat text goes to the translator you choose as it is. Afterwards the plugin checks that code, paths and links came back unchanged. Code blocks are not sent, and keys it recognizes are hidden first. It cannot recognize every key, so use a local translator for sensitive work.</p>
           </div>
           <div class="route">
             <ol>
               <li><b>You type</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
-              <li><b>Translator receives</b><p lang="zh-CN">只检查 <mark>⟦53cf1bf09b_0⟧</mark>，不要修改文件。</p></li>
-              <li><b>Translator returns</b><p lang="en" data-masked>Only inspect <mark>⟦53cf1bf09b_0⟧</mark>. Do not modify any files.</p></li>
+              <li><b>Translator receives</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
               <li><b>Agent receives</b><p lang="en" data-final>Only inspect <code>src/price.ts</code>. Do not modify any files.</p></li>
             </ol>
             <div class="ledger">
               <table>
                 <thead><tr><th scope="col">Content</th><th scope="col">Translator</th><th scope="col">Agent</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">Chat text</th><td>Original</td><td>Translation</td></tr>
-                  <tr><th scope="row">Code, paths and links in it</th><td class="kept">Placeholder</td><td>Original</td></tr>
+                  <tr><th scope="row">Chat text with inline code, paths and links</th><td>Original</td><td>Translation</td></tr>
+                  <tr><th scope="row">Code blocks</th><td class="kept">Never sent</td><td>Unchanged</td></tr>
+                  <tr><th scope="row">Recognized keys</th><td class="kept">Placeholder</td><td>Original</td></tr>
                   <tr><th scope="row">Commands, tool calls, approvals</th><td class="kept">Never sent</td><td>Unchanged</td></tr>
                   <tr><th scope="row">Attachments, images, tool output</th><td class="kept">Never sent</td><td>Unchanged</td></tr>
                 </tbody>
@@ -176,7 +176,7 @@
       <section class="wrap faq">
         <h2>Questions</h2>
         <div>
-          <details open><summary>Can I chat in a language other than Chinese?</summary><p>Not yet. You can choose from eight agent languages, but your side is always Simplified Chinese for now.</p></details>
+          <details open><summary>Can I write in a language other than Chinese?</summary><p>Yes. Write in any language and the agent gets it in its own working language, English by default. Replies are always shown in Simplified Chinese for now.</p></details>
           <details><summary>Does it change sign-in, permissions or approvals?</summary><p>No. Your CLI still handles sign-in, the model, billing, tools and approvals. The plugin translates chat text. It does not review content or judge permissions.</p></details>
           <details><summary>What if a translation fails?</summary><p>If your message cannot be translated, it stays in T3 for you to retry and nothing untranslated reaches the model. If a reply cannot be translated, you see the original. The task may already have run, so there is no need to send it again.</p></details>
           <details><summary>How do I remove it?</summary><p>Set the command in T3’s provider settings back to the original CLI. Earlier chats are not affected.</p></details>

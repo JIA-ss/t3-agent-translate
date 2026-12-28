@@ -156,7 +156,6 @@ select { border: 1px solid #5a74cf; border-radius: 8px; background: #a9bcf8; pad
 .route b { font-size: 15px; color: var(--soft); font-weight: 600; }
 .route li p { font-size: 18px; line-height: 1.6; }
 .route code { color: var(--blue); }
-mark { font-family: var(--mono); font-size: 0.85em; background: var(--ink); color: #dfe6ff; border-radius: 5px; padding: 3px 6px; white-space: nowrap; }
 .ledger { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-size: 16px; line-height: 1.45; }
 th, td { text-align: left; padding: 13px 14px 13px 0; border-bottom: 1px solid var(--rule); vertical-align: top; font-weight: 400; }

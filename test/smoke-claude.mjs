@@ -85,7 +85,7 @@ const api = await loopback({
       const last = body.messages.at(-1).content.split('\n').at(-1);
       requests.push(body.messages);
       if (last.startsWith('I removed the ')) {
-        const [file] = last.match(/⟦[^⟧]+⟧/g) ?? [];
+        const [file] = last.match(/`kite\.svg`/g) ?? [];
         return completion(res, `我从 ${file} 中移除了蓝色条纹图案。`);
       }
       if (!dict.has(last) || last === original) {
@@ -194,7 +194,8 @@ try {
     JSON.stringify([requests, drafts, reviews]),
     /delegated-task|暂不可用|translation unavailable/
   );
-  assert.doesNotMatch(JSON.stringify([requests, drafts]), /kite\.svg/);
+  assert.match(JSON.stringify(requests), /kite\.svg/);
+  assert.doesNotMatch(JSON.stringify(drafts), /kite\.svg/);
   assert.doesNotMatch(JSON.stringify([requests, drafts, model]), /它的尾巴/);
   assert.ok(model.every((x) => x.stream));
   console.log(

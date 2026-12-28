@@ -194,9 +194,8 @@ ${all.map(([code, other]) => `    <link rel="alternate" hreflang="${code}" href=
           <div class="route">
             <ol>
               <li><b>${text.privacy.steps[0]}</b><p lang="zh-CN">${phrase('只检查 `src/price.ts`，不要修改文件。')}</p></li>
-              <li><b>${text.privacy.steps[1]}</b><p lang="zh-CN">只检查 <mark>⟦53cf1bf09b_0⟧</mark>，不要修改文件。</p></li>
-              <li><b>${text.privacy.steps[2]}</b><p lang="en" data-masked>${agent.en.request.replace('{file}', '<mark>⟦53cf1bf09b_0⟧</mark>')}</p></li>
-              <li><b>${text.privacy.steps[3]}</b><p lang="en" data-final>${agent.en.request.replace('{file}', '<code>src/price.ts</code>')}</p></li>
+              <li><b>${text.privacy.steps[1]}</b><p lang="zh-CN">${phrase('只检查 `src/price.ts`，不要修改文件。')}</p></li>
+              <li><b>${text.privacy.steps[2]}</b><p lang="en" data-final>${agent.en.request.replace('{file}', '<code>src/price.ts</code>')}</p></li>
             </ol>
             <div class="ledger">
               <table>

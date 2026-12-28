@@ -34,13 +34,14 @@
     "note": "Captures de l’application web T3 au format téléphone."
   },
   "privacy": {
-    "title": "Le code est masqué avant",
-    "lead": "Le code, les chemins, les liens et tout ce qui ressemble à une clé sont remplacés par des repères, puis remis tels quels. La détection n’est pas infaillible : pour un travail sensible, utilisez une traduction locale.",
-    "steps": ["Vous écrivez", "Le traducteur reçoit", "Le traducteur renvoie", "L’agent reçoit"],
+    "title": "Ce que reçoit le traducteur",
+    "lead": "Le texte de la conversation est envoyé tel quel au traducteur choisi. L’extension vérifie ensuite que le code, les chemins et les liens sont restés identiques. Les blocs de code ne sont pas envoyés et les clés reconnues sont masquées avant. Toutes les clés ne sont pas reconnues : pour un travail sensible, utilisez une traduction locale.",
+    "steps": ["Vous écrivez", "Le traducteur reçoit", "L’agent reçoit"],
     "table": ["Contenu", "Traducteur", "Agent"],
     "rows": [
-      ["Texte de la conversation", "Original", "Traduction"],
-      ["Code, chemins et liens du texte", "Repère", "Original"],
+      ["Texte avec code, chemins et liens dans la phrase", "Original", "Traduction"],
+      ["Blocs de code", "Jamais envoyé", "Inchangé"],
+      ["Clés reconnues", "Repère", "Original"],
       ["Commandes, outils, approbations", "Jamais envoyé", "Inchangé"],
       ["Fichiers joints, images, résultats", "Jamais envoyé", "Inchangé"]
     ],
@@ -63,7 +64,7 @@
   "faq": {
     "title": "Questions",
     "items": [
-      ["Puis-je écrire dans une autre langue que le chinois ?", "Pas encore. Vous avez le choix entre huit langues pour l’agent, mais votre côté est pour l’instant toujours en chinois simplifié."],
+      ["Puis-je écrire dans une autre langue que le chinois ?", "Oui. Écrivez dans la langue de votre choix, l’agent reçoit le texte dans sa langue de travail, l’anglais par défaut. Les réponses s’affichent pour l’instant toujours en chinois simplifié."],
       ["La connexion, les droits ou les approbations changent-ils ?", "Non. Votre CLI gère toujours la connexion, le modèle, la facturation, les outils et les approbations. L’extension traduit uniquement la conversation. Elle ne contrôle ni le contenu ni les droits."],
       ["Que se passe-t-il si une traduction échoue ?", "Si votre message ne peut pas être traduit, il reste dans T3 pour un nouvel essai et rien de non traduit n’atteint le modèle. Si une réponse ne peut pas être traduite, vous voyez l’original. La tâche a peut-être déjà été exécutée, inutile de la renvoyer."],
       ["Comment la retirer ?", "Dans les réglages de T3, remettez la commande de la CLI d’origine. Vos anciennes conversations ne changent pas."]

@@ -33,7 +33,7 @@ function fixture({ context = {}, summary, translate } = {}) {
         : 'The ledger is a database.'
       : translate
         ? translate(req)
-        : 'Check ' + (req.messages.at(-1).content.match(/⟦[^⟧]+⟧/g) ?? []).join(' ');
+        : 'Check ' + (req.messages.at(-1).content.match(/⟦[^⟧]+⟧|`[^`]+`|(?: reference){40,}/g) ?? []).join(' ');
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: result } }] });
   });
   return { t, calls, summaries: () => calls.filter((x) => x.max_tokens) };

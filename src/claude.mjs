@@ -641,7 +641,7 @@ export function createClaude({
   }
 
   const answersUser = (msg) =>
-    questions.has(msg.response?.request_id) || han.test(String(msg.response?.response?.message ?? ''));
+    questions.has(msg.response?.request_id) || !!msg.response?.response?.message;
 
   // Return the answer to a question in Claude's own wording. Claude waits for
   // it, so without a translation the reply says so instead of staying away.
@@ -659,7 +659,7 @@ export function createClaude({
       }
     };
     if (!isPlainObject(answer)) return msg;
-    if (typeof answer.message === 'string' && han.test(answer.message))
+    if (typeof answer.message === 'string' && answer.message.trim())
       answer.message = await translateAnswer(answer.message);
     if (restore && isPlainObject(answer.updatedInput))
       answer.updatedInput = await restore(answer.updatedInput, translateAnswer);

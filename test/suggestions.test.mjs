@@ -32,7 +32,7 @@ function harness(suggest, context = true) {
     await adapter.rewriteInput({
       id: 1,
       method: 'turn/start',
-      params: { threadId: 's', input: [{ type: 'text', text: '开始 `privateFn`' }] },
+      params: { threadId: 's', input: [{ type: 'text', text: '开始 `privateFn` /tmp/private.ts [page](https://private.example/doc)' }] },
     });
     await adapter.rewriteOutput({ id: 1, result: { turn: { id: 't' } } });
     await adapter.rewriteOutput({
@@ -62,7 +62,7 @@ test('direct suggestions are local RPC replies, restricted to this completed tur
   assert.match(result.responseId, /^local-suggestion-/);
   const last = a.calls.at(-1);
   assert.equal(last.max_tokens, 96);
-  assert.doesNotMatch(JSON.stringify(last), /privateFn|完成。|threadId/);
+  assert.doesNotMatch(JSON.stringify(last), /privateFn|private\.ts|private\.example|完成。|threadId/);
   assert.deepEqual(
     JSON.parse(last.messages[1].content).map((r) => r.role),
     ['user', 'assistant']

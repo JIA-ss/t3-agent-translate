@@ -1,5 +1,5 @@
 import { compact, contextLength, digest, rememberReplay, tail } from './history.mjs';
-import { protect } from './protect.mjs';
+import { protect, redact } from './protect.mjs';
 
 // A session summary can contain material that would never be sent by the
 // ordinary text adapter. Reject suspect envelopes instead of parsing them.
@@ -93,7 +93,7 @@ export function createCompaction({ history, settings, request, secrets }) {
     }
     let result;
     try {
-      const records = s.pairs.slice(0, outdated(s)).map(({ role, source }) => [role, source.replace(/⟦[^⟧]*⟧/gu, '[literal]')]);
+      const records = s.pairs.slice(0, outdated(s)).map(({ role, source }) => [role, redact(source)]);
       result = clean(
         await request(
           [

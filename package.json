@@ -1,6 +1,6 @@
 {
   "name": "t3-agent-translate",
-  "version": "0.4.9",
+  "version": "0.5.0",
   "description": "Local bilingual stdio adapters for coding agents in T3 Code",
   "license": "MIT",
   "type": "module",

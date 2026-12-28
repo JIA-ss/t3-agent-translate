@@ -2,11 +2,11 @@ import { suggest } from './suggestions.mjs';
 import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
-import { protect, PartialDisplayError } from './protect.mjs';
+import { protect, hasCredential, PartialDisplayError } from './protect.mjs';
 import { commandPrefix, splitEnvelope } from './envelope.mjs';
 import { splitCitations } from './citations.mjs';
 import { standalone, finalRequest } from './rules.mjs';
-import { splitUnits, needsTranslation, inspect, hideNumbers, pool } from './units.mjs';
+import { splitUnits, needsTranslation, englishMessage, inspect, hideNumbers, pool } from './units.mjs';
 import { languages } from './config.mjs';
 
 // The service answered, but this answer cannot be used. Another request may be.
@@ -24,7 +24,6 @@ export class TranslationUnavailable extends Error {
 const accountFaults = { 401: 'access', 402: 'balance', 403: 'access' };
 
 export const failureText = '【译文暂不可用，请稍后重试】';
-const han = /\p{Script=Han}/u;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // One batch stays small enough to finish quickly. Batches run in parallel.
 const batchChars = 5000;
@@ -163,10 +162,9 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   }
   // Translate masked text unit by unit. Returns the masked translation of every
   // unit, or null for units without a usable one.
-  async function translateUnits(units, { inbound, lang, context, checks, signal }) {
+  async function translateUnits(units, { inbound, lang, context, checks, signal, needed }) {
     const kind = inbound ? 'input' : 'output';
-    const japanese = inbound && modelLanguage === 'ja';
-    const pending = [...units.keys()].filter((i) => needsTranslation(units[i].core, inbound, japanese));
+    const pending = [...units.keys()].filter((i) => needed(units[i].core));
     const done = units.map((unit) => unit.core);
     for (const i of pending) done[i] = null;
     const reasons = [];
@@ -188,7 +186,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       const value = checks.tidy(source, answer);
       checks.checkKeys(source, value);
       checks.checkPlacement(source, value);
-      return { value, fault: inspect(source, value, { inbound, japanese }) };
+      return { value, fault: inspect(source, value, { inbound, modelLanguage }) };
     }
     // Keeps the best usable answer so far, so a retry never makes it worse.
     async function repair(source, best = null) {
@@ -196,8 +194,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         const hidden = last ? hideNumbers(source) : null;
         let reason;
         try {
-          const answer = await request(alone(hidden?.text ?? source), undefined, kind, signal);
-          const { value, fault } = examine(source, hidden ? hidden.show(answer) : answer);
+          const answer = await request(alone(hidden?.text ?? checks.show(source)), undefined, kind, signal);
+          const { value, fault } = examine(source, hidden ? hidden.show(answer) : checks.hide(source, answer));
           if (!fault) return value;
           reason = fault.reason;
           if (fault.usable) {
@@ -224,7 +222,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       let whole = true;
       await pool([...parts.keys()], 4, async (i) => {
         const core = parts[i].trim();
-        if (!core || !needsTranslation(core, inbound, japanese)) return;
+        if (!core || !needsTranslation(core, inbound, modelLanguage)) return;
         const value = outage ? null : await repair(core);
         if (value === null) whole = false;
         else fixed[i] = parts[i].replace(core, () => value);
@@ -234,26 +232,28 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       return null;
     }
     const partial = new Map();
+    const direct = units.map((unit) => checks.show(unit.core));
     const batches = [];
     let size = Infinity;
     for (const i of pending) {
-      if (size + units[i].core.length > batchChars || batches.at(-1).length >= batchUnits) {
+      if (size + direct[i].length > batchChars || batches.at(-1).length >= batchUnits) {
         batches.push([]);
         size = 0;
       }
       batches.at(-1).push(i);
-      size += units[i].core.length + 2;
+      size += direct[i].length + 2;
     }
     const failed = [];
     await pool(batches, 4, async (batch) => {
-      const source = batch.map((i) => units[i].core).join('\n\n');
+      const source = batch.map((i) => direct[i]).join('\n\n');
       try {
         const answer = await request(context ? context(source) : alone(source), undefined, kind, signal);
         const parts = batch.length === 1 ? [answer] : answer.split(/\r?\n[ \t]*(?:\r?\n[ \t]*)+/);
         if (parts.length !== batch.length) throw new BadAnswer('layout mismatch');
         for (const [n, i] of batch.entries()) {
           try {
-            const { value, fault } = examine(units[i].core, parts[n]);
+            const { core } = units[i];
+            const { value, fault } = examine(core, checks.hide(core, parts[n]));
             if (!fault) {
               done[i] = value;
               continue;
@@ -276,7 +276,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     await pool(failed, 4, async ([i, best]) => {
       done[i] = outage ? best : await repair(units[i].core, best);
     });
-    return { done, outage, reason: reasons.at(-1), partial, attempted: pending.length, batches };
+    return { done, outage, reason: reasons.at(-1), partial, attempted: pending.length, batches, direct };
   }
 
   async function run(text, dir, tx, meta = {}) {
@@ -301,27 +301,30 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       return head + cited.render(values) + (await run(cited.tail, dir, tx, meta));
     }
     const guard = protect(text);
-    const { masked, prose, restore, showPartial, originals } = guard;
+    const { masked, prose, show, restore, showPartial, originals } = guard;
     if (!/\p{L}/u.test(prose)) return text;
     const lang = inbound ? languages[modelLanguage] : 'Simplified Chinese';
     const format = (value) =>
-      text.slice(0, text.length - text.trimStart().length) + value + text.slice(text.trimEnd().length);
+      masked.slice(0, masked.length - masked.trimStart().length) + value + masked.slice(masked.trimEnd().length);
     const hash = digest(dir + '\0' + text.trim());
-    // Earlier versions hid other values. Their keyed entries must miss, and
-    // ours must miss after a rollback.
-    const keyedHash = originals.length ? 'keyed-v3:' + hash : hash;
+    // Version both directions so older readers never bind visible literals as keys.
+    const version = originals.length ? 'plain-v4:' : '';
+    const forward = version + hash;
     const event = meta.eventId ? digest(String(meta.eventId)) : null;
     if (tx && (meta.replay || event)) {
-      const exact = (p) => p.hash === keyedHash || p.reverse === hash;
+      const reverseOf = (p) => p.reverse === forward || p.reverse === hash;
+      const exact = (p) => p.hash === forward || p.hash === 'keyed-v3:' + hash || reverseOf(p);
       const pairs = tx.state.archive.concat(tx.state.pairs);
       const match =
         pairs.findLast((p) => event && p.event === event && exact(p)) ??
-        (meta.replay ? pairs.findLast((p) => (!event && exact(p)) || p.reverse === hash) : undefined);
+        (meta.replay ? pairs.findLast((p) => (!event && exact(p)) || reverseOf(p)) : undefined);
       if (match) {
-        const reverse = match.reverse === hash;
+        const reverse = reverseOf(match);
         const reference = reverse ? match.target : match.source;
         const template = reverse ? match.source : match.target;
         try {
+          if (match.hash.startsWith('plain-v4:'))
+            return format(restore(guard.replay(reference, template), { display: !reverse && display }));
           return format(restore(template, { reference, display: !reverse && display }));
         } catch {
           // A translated echo can tokenize differently on the way back.
@@ -330,8 +333,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       }
     }
     const live = tx && !meta.replay;
-    const units = splitUnits(masked.trim());
-    const bypass = !units.some((unit) => needsTranslation(unit.core, inbound, inbound && modelLanguage === 'ja' && han.test(prose)));
+    const blocks = new Set(originals.filter((entry) => entry.block).map((entry) => entry.key));
+    const units = splitUnits(masked.trim(), undefined, blocks);
+    const inEnglish = inbound && englishMessage(prose);
+    const needed = (core) => needsTranslation(core, inbound, modelLanguage, inEnglish);
+    const bypass = !units.some((unit) => needed(unit.core));
     // A reply can already be Chinese. What the user typed stays as it is.
     const untranslated = () => (inbound || meta.user ? text : format(restore(masked.trim(), { reference: masked.trim(), display })));
     if (bypass && !live) return untranslated();
@@ -340,11 +346,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       else compact(tx.state, settings.context.maxChars);
     }
     const transcript = tx?.draft || tx?.state.pairs;
-    const source = masked.trim();
+    const source = show(masked.trim());
     const role = inbound ? 'user' : 'assistant';
     // Already translated chat still provides useful context for later turns.
     if (bypass) {
-      transcript.push({ source, role, target: source, hash: keyedHash, event, reverse: null });
+      transcript.push({ source, role, target: source, hash: forward, event, reverse: null });
       if (!tx.draft) tx.dirty = true;
       return untranslated();
     }
@@ -355,12 +361,13 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       const history = prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
       context = (part) => [...history, { role: 'user', content: finalRequest(lang, part) }];
     }
-    const { done, outage, reason, partial, attempted, batches } = await translateUnits(units, {
+    const { done, outage, reason, partial, attempted, batches, direct } = await translateUnits(units, {
       inbound,
       lang,
       context,
       checks: guard,
       signal: meta.signal,
+      needed,
     });
     const missing = done.filter((value) => value === null).length;
     const join = (values) => units.map((unit, i) => unit.before + values[i] + unit.after).join('');
@@ -372,16 +379,19 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     }
     const result = join(done);
     const translated = restore(result);
-    if (tx) {
-      const sent = batches.map((batch) => [units.map((u) => u.core), done].map((all) => batch.map((i) => all[i]).join('\n\n')));
+    // Do not retain credential-shaped text introduced by the translator.
+    if (tx && !hasCredential(result)) {
+      const answers = done.map(show);
+      const target = join(answers);
+      const sent = batches.map((batch) => [direct, answers].map((all) => batch.map((i) => all[i]).join('\n\n')));
       const record = {
         source,
         role,
-        target: result,
-        ...(sent.length === 1 && sent[0][0] === source && sent[0][1] === result ? {} : { sent }),
-        hash: keyedHash,
+        target,
+        ...(sent.length === 1 && sent[0][0] === source && sent[0][1] === target ? {} : { sent }),
+        hash: forward,
         event,
-        reverse: inbound ? digest('out\0' + translated) : null,
+        reverse: inbound ? version + digest('out\0' + translated) : null,
       };
       if (live) transcript.push(record);
       else rememberReplay(tx.state, [record]);
@@ -444,7 +454,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     }
   };
   // Claude may assign its first session ID only after reading the first input.
-  // Retain masked records locally until the adapter observes an unambiguous init.
+  // Retain records locally until the adapter observes an unambiguous init.
   if (history)
     translate.stageInitial = () => {
       const pending = { state: { pairs: [], archive: [] } };

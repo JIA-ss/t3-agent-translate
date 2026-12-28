@@ -1,7 +1,6 @@
 // Claude asks questions and submits plans through permission requests. The user
 // reads them in Chinese. The answer must return in Claude's own wording.
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const han = /\p{Script=Han}/u;
 
 // Two choices with the same translation could not be told apart afterwards.
 function distinct(shown, sources, taken = []) {
@@ -73,7 +72,7 @@ export async function displayQuestions(input, translateFields) {
         continue;
       }
       const { found, rest } = split(value, choices[i]);
-      if (rest) found.push(han.test(rest) ? await translate(rest) : rest);
+      if (rest) found.push(await translate(rest));
       out[asked[i].trim()] = found.join(', ');
     }
     return out;
@@ -143,7 +142,7 @@ export async function displayFields(translate, fields, sessionId, timeoutMs = 15
 }
 
 export async function translateAnswer(text, translate, sessionId) {
-  if (typeof text !== 'string' || !han.test(text)) return text;
+  if (typeof text !== 'string' || !text.trim()) return text;
   try {
     const value = await translate(text, 'in', { sessionId });
     if (typeof value === 'string' && value.trim()) return value;

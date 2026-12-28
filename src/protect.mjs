@@ -10,6 +10,8 @@ import { separateLiterals } from './spacing.mjs';
 const credentials =
   /-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)|\bBearer[ \t]+[^\s"',，。；;\x60]+|\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|\b(?:api[_-]?key|access[_-]?token|password|secret)\b[ \t]*[:=][ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,，。；;\x60]+)/giu;
 
+export const hasCredential = (value) => value.search(credentials) >= 0;
+
 const cjk = '，。！？；：、（）【】「」《》“”';
 // A bare path or URL ends at Chinese punctuation and at sentence punctuation.
 const tail = '(?<![.,;:!?)*])';
@@ -115,8 +117,8 @@ function syntax(text) {
     }
     if (!/^\s/.test(line)) list = false;
     if (/^\s*(?:[-*+]|\d+[.)])[ \t]/.test(line)) list = true;
-    // Indented Chinese prose in a message is not code.
-    indented = !list && (blank || indented) && /^(?: {4}|\t)[ \t]*(?![ \t\p{Script=Han}])/u.test(line);
+    // Indented Chinese or Russian prose in a message is not code.
+    indented = !list && (blank || indented) && /^(?: {4}|\t)[ \t]*(?![ \t]|(?!\p{Script=Latin})\p{L})/u.test(line);
     if (indented) mark(index, line.length);
     blank = false;
   }
@@ -216,16 +218,68 @@ export function protect(text) {
     const key = '⟦' + tag + '_' + originals.length + '⟧';
     parts.push(text.slice(at, offset), key);
     at = literals.lastIndex;
+    const block = /[\r\n]/.test(literal) || /^:::|^(?: {4}|\t)/.test(literal);
+    // Keep opaque media, T3 evidence references and our own delimiters local.
+    const hidden = block || /[⟦⟧]|data:[\w.+-]+\/|; ref=[\w-]+\]|\[assistant-quote-\d+\]/.test(literal) ||
+      covered.slice(offset, at).includes('\ufffc');
     originals.push({
       key,
       literal,
       expanded: span?.expanded,
-      block: /[\r\n]/.test(literal) || /^:::|^(?: {4}|\t)/.test(literal),
+      block,
+      hidden,
       link: covered.slice(offset - 2, offset) === '](',
     });
   }
   const masked = parts.join('') + text.slice(at);
   const entries = new Map(originals.map((entry) => [entry.key, entry]));
+
+  const show = (value) => value.replace(marker, (key) => {
+    const entry = entries.get(key);
+    return entry.hidden ? key : entry.literal;
+  });
+
+  // Match the longest literal at each position. Repeated copies consume
+  // distinct keys in source order, without rescanning the answer for each.
+  function hide(source, answer) {
+    const copies = new Map();
+    for (const key of keysOf(source)) {
+      const { literal, hidden } = entries.get(key);
+      if (hidden) continue;
+      if (!copies.has(literal)) copies.set(literal, []);
+      copies.get(literal).push(key);
+    }
+    if (!copies.size) return answer;
+    // V8 cannot compile a regexp for a single enormous inline code span.
+    if (copies.size === 1) {
+      const [literal, keys] = copies.entries().next().value;
+      if (literal.length > 16000 && !/^\w|\w$/.test(literal)) {
+        let next = 0;
+        return answer.replaceAll(literal, () => keys[next++] ?? literal);
+      }
+    }
+    const patterns = [...copies.keys()].sort((a, b) => b.length - a.length).map((literal) =>
+      (/^\w/.test(literal) ? '(?<!\\w)' : '') + RegExp.escape(literal) + (/\w$/.test(literal) ? '(?!\\w)' : '')
+    );
+    for (const keys of copies.values()) keys.reverse();
+    // A visible literal must come back as text, never as a guessed key.
+    const pattern = new RegExp(marker.source + '|' + patterns.join('|'), 'g');
+    return answer.replace(pattern, (match) => {
+      if (match.startsWith('⟦') && !entries.get(match)?.hidden) throw new Error('placeholder mismatch');
+      return copies.get(match)?.pop() ?? match;
+    });
+  }
+
+  // Only hidden keys survive in a plain record. Bind those by position
+  // before matching the visible literals in the saved translation.
+  function replay(reference, template) {
+    const current = show(masked.trim());
+    const keys = keysOf(current);
+    const saved = keysOf(reference);
+    const bound = new Map(saved.map((key, i) => [key, keys[i]]));
+    if (keys.length !== saved.length || unmask(reference, bound) !== current) throw new Error('placeholder mismatch');
+    return hide(masked, unmask(template, bound));
+  }
 
   // On replay the current call has fresh random keys. Bind by the saved source
   // order, never by the order in which the translation uses them.
@@ -292,8 +346,11 @@ export function protect(text) {
     }
   }
 
-  return { masked, prose: withoutKeys(masked), restore, showPartial, originals, checkKeys, checkPlacement, tidy };
+  return { masked, prose: withoutKeys(masked), show, hide, replay, restore, showPartial, originals, checkKeys, checkPlacement, tidy };
 }
+
+// Suggestions and summaries need the prose alone, even for plain records.
+export const redact = (value) => protect(value).masked.replace(marker, '[literal]');
 
 // Only the UI adapter may display a partial result. This is never a
 // successful translation for purposes of persistence, caching or delivery.

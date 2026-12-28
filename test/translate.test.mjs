@@ -31,9 +31,12 @@ test('translations restore reordered literals by identity and require every key 
   const { masked, restore } = protect(input);
   const expected = '从 `settings.md` 删除 `auto-save` 规则。';
   assert.equal(restore(swap(masked)), expected);
-  assert.equal(await model(swap)(input, 'out'), expected);
+  assert.equal(await model((s) => {
+    assert.equal(s, input);
+    return expected;
+  })(input, 'out'), expected);
   assert.equal(
-    await model((s) => 'Check ' + keysOf(s).reverse().join(' in '))('检查 `one` 里的 `two`', 'in'),
+    await model((s) => 'Check ' + s.match(/`[^`]+`/g).reverse().join(' in '))('检查 `one` 里的 `two`', 'in'),
     'Check `two` in `one`'
   );
   for (const bad of [
@@ -60,7 +63,7 @@ test('link targets stay in destinations and fenced code stays on separate lines'
   const t = model((s) => s.replace('Check', '检查').replace('](', '] （ ').replace(')', ' ）'));
   assert.equal(await t('Check [link](file:///tmp/a b)', 'out'), '检查 [link](file:///tmp/a b)');
 });
-test('only masked prose goes to a translator, no tools or previous history', async () => {
+test('chat literals go directly to the translator, no tools or previous history', async () => {
   let count = 0;
   const translate = model((s, req, options, url) => {
     count++;
@@ -68,7 +71,7 @@ test('only masked prose goes to a translator, no tools or previous history', asy
     assert.equal(options.redirect, 'error');
     assert.equal(req.messages.length, 2);
     assert.equal(req.tools, undefined);
-    assert.doesNotMatch(s, /secretName|Users|example.org/);
+    assert.equal(s, count === 1 ? question : 'Check `x`');
     if (s.includes('修复')) assert.match(s, /1\.25/);
     return s.replace('修复', 'Fix').replace('Check', '检查');
   });
@@ -100,7 +103,7 @@ test('no guessing a cloud default or plaintext remote endpoint', () => {
   }
   assert.throws(() => translatorSettings({ ...local, modelLanguage: 'invalid' }, ''));
 });
-test('opaque values, paths and inline code are masked locally while prose is translated', async () => {
+test('only credentials, media and reserved delimiters stay hidden during translation', async () => {
   const values = [
     '`中文标识`',
     'data:image/png;base64,synthetic-only',
@@ -121,8 +124,11 @@ test('opaque values, paths and inline code are masked locally while prose is tra
   let count = 0;
   const t = model((q, req) => {
     count++;
-    assert.match(q, /^检查\s+⟦[0-9a-f]+_0⟧$/);
-    assert.doesNotMatch(JSON.stringify(req), /中文标识|私有|Bearer|a{20}|b{20}|one two three|synthetic-only|example|const x/);
+    const v = values[count - 1];
+    if (!v) assert.equal(q, '检查');
+    else if (/^(?:data:|[⟦⟧]|Bearer|sk-|password|-----)/.test(v)) assert.match(q, /^检查 ⟦[0-9a-f]+_0⟧$/);
+    else assert.equal(q, '检查 ' + v);
+    assert.doesNotMatch(JSON.stringify(req), /Bearer|a{20}|b{20}|one two three|synthetic-only|const x/);
     return q.replace('检查', 'Check');
   });
   for (const v of values) assert.equal(await t('检查 ' + v, 'in'), 'Check ' + v);
@@ -206,10 +212,10 @@ test('measurements may move relative to literal keys across prose, lines and tab
     const calls = [];
     const t = model((s) => {
       calls.push(s);
-      return target.replace('KEY', keysOf(s)[0]);
+      return literal.includes('\n') ? target.split('\n')[0] : target.replace('KEY', literal);
     });
     assert.equal(await t(source, 'out'), target.replace('KEY', literal));
-    assert.deepEqual(calls, [source.replace(literal, keysOf(calls[0])[0])]);
+    assert.deepEqual(calls, [literal.includes('\n') ? source.split('\n')[0] : source]);
   }
 });
 
@@ -217,10 +223,9 @@ test('independently valid paragraphs can repair a display from two incomplete tr
   let calls = 0;
   const t = model(
     (s) => {
-      const [key] = keysOf(s);
-      if (++calls === 1) return `检查 ${key}。\n\n缺少名称。`;
-      assert.equal(s, 'Keep ' + key + '.');
-      return `保留 ${key}。`;
+      if (++calls === 1) return '检查 `alpha`。\n\n缺少名称。';
+      assert.equal(s, 'Keep `beta`.');
+      return '保留 `beta`。';
     },
     { ...local, context: true }
   );
@@ -267,17 +272,18 @@ test('the deadline grows with message length and stays bounded', async (t) => {
   assert.ok(deadlines.slice(3).every((ms) => ms === 60000));
 });
 
-test('reordered input and echo bind Chinese paths and opaque tokens without putting them in history', async () => {
+test('reordered input and echo bind visible Chinese paths and hidden tokens', async () => {
   let calls = 0;
   const token = 'sk-' + 'x'.repeat(30);
   const path = '/tmp/测试文件';
   const t = model(
     (s, req) => {
       calls++;
-      assert.doesNotMatch(JSON.stringify(req), /测试文件|xxxxxxxx/);
+      assert.doesNotMatch(JSON.stringify(req), /xxxxxxxx/);
+      assert.match(JSON.stringify(req), /测试文件/);
       if (s.endsWith('继续')) return 'Continue.';
-      const [file, value] = s.match(/⟦[^⟧]+⟧/gu);
-      return 'Find ' + value + ' in ' + file;
+      const [value] = keysOf(s);
+      return 'Find ' + value + ' in ' + path;
     },
     { ...local, context: true }
   );
@@ -377,7 +383,7 @@ test('conversation and standalone requests use the same rules, including isolate
     { role: 'user', content: '检查' },
   ]);
   const rules = conversational.slice(conversational.indexOf('Rules:'));
-  assert.match(rules, /every token exactly once/);
+  assert.match(rules, /Copy code, commands, file paths, links/);
   assert.ok(standalone('English').endsWith(rules));
   assert.ok(standalone('Simplified Chinese').endsWith(rules));
 });
@@ -472,13 +478,13 @@ test('unusable units fall back to lines then prose between keys, usable ones sur
   const calls = [];
   const translate = model((s) => {
     calls.push(s);
-    if (s.includes('⟦')) return '标记丢失';
+    if (/[⟦`]/.test(s)) return '标记丢失';
     return { Run: '运行', then: '然后', Continue: '继续' }[s];
   });
   assert.equal(await translate('Run `first` then `second`\nContinue', 'out'), '运行 `first` 然后 `second`\n继续');
   assert.equal(calls.filter((s) => s.includes('\n')).length, 3);
-  assert.equal(calls.filter((s) => s.startsWith('Run ⟦') && !s.includes('\n')).length, 2);
-  assert.deepEqual(calls.filter((s) => !s.includes('⟦')).sort(), ['Continue', 'Run', 'then']);
+  assert.equal(calls.filter((s) => s.startsWith('Run ') && !s.includes('\n')).length, 2);
+  assert.deepEqual(calls.filter((s) => !/[⟦`]/.test(s)).sort(), ['Continue', 'Run', 'then']);
   let attempts = 0;
   const imperfect = model(() => ++attempts === 3 ? '' : '检查清单');
   assert.equal(await imperfect('- Checklist', 'out'), '检查清单');
@@ -497,7 +503,8 @@ test('commands, skills, alert markers, quote references and Insight headings ret
   }
   const text = '> [!NOTE]\n> Check\n\n[!WARNING] Check\n\n★ Insight ────\nCheck';
   assert.equal(await translate(text, 'out'), text.replaceAll('Check', '检查'));
-  assert.doesNotMatch(calls.join(''), /review:branch|skill-name|assistant-quote|NOTE|WARNING|Insight/);
+  assert.doesNotMatch(calls.join(''), /review:branch|skill-name|assistant-quote/);
+  assert.match(calls.join(''), /NOTE[\s\S]*WARNING[\s\S]*Insight/);
 });
 
 test('citations translate only the four prose fields, escape HTML and retain surrounding text', async () => {
@@ -523,17 +530,18 @@ test('citation metadata and JSON whitespace outside translated strings stay byte
   assert.equal(await translate(source, 'in'), source.replace('检查', 'Inspect'));
 });
 
-// Change every visible word, including names and attributes if they leak.
+// Simulate a translator that copies literals while changing all ordinary words.
 function rendering(change = (s) => s) {
-  const calls = [];
-  const translate = model((source) => {
-    calls.push(source);
-    return change(source.replace(/⟦[^⟧]+⟧|[a-zA-Z]+/g, (word) => word.startsWith('⟦') ? word : '译'));
-  });
-  return async (source, expected, hidden) => {
+  return async (source, expected) => {
+    const calls = [];
+    const translate = model((text) => {
+      calls.push(text);
+      const { masked, originals } = protect(text);
+      const translated = change(masked.replace(/⟦[^⟧]+⟧|[a-zA-Z]+/g, (word) => word.startsWith('⟦') ? word : '译'));
+      return translated.replace(/⟦[^⟧]+⟧/g, () => originals.shift().literal);
+    });
     assert.equal(await translate(source, 'out'), expected);
     assert.equal(calls.length, 1);
-    if (hidden) assert.doesNotMatch(calls[0], hidden);
   };
 }
 
@@ -542,20 +550,20 @@ test('Codex directives keep machine attributes and expose the visible label', as
   const next = ':codex-followup[Continue]{prompt="Inspect {details} and retry"}';
   const artifact = '::artifact-template{artifact_kind="document" display_name="Brief" gallery_kind="document" skill_directory="/tmp/skills" skill_name="artifact-template-report"}';
   await rendering()(`Check ${file} ${next}\n${artifact}\n:other[Answer]{name="Example"}`,
-    `译 ${file} ${next.replace('Continue', '译')}\n${artifact}\n:译[译]{译="译"}`, /codex|prompt|Source|artifact|Inspect/);
+    `译 ${file} ${next.replace('Continue', '译')}\n${artifact}\n:译[译]{译="译"}`);
 });
 
 test('T3 questions retain both delimiter lines while their body and lookalikes translate', async () => {
   const open = ':::question_for_user{kind="choice"}';
   await rendering()(':::ordinary\nExplain\n' + open + '\nWhich option?\n- First\n:::',
-    ':::译\n译\n' + open + '\n译 译?\n- 译\n:::', /question_for_user|choice/);
+    ':::译\n译\n' + open + '\n译 译?\n- 译\n:::');
 });
 
 test('links, images, shortcuts and footnotes keep the exact definition identities', async () => {
   const defs = '[Guide]: <https://example.invalid/a b> "Title"\n[ref]: relative.png\n[^note]: Details';
   const source = '[Read][ref] ![View][ref] [Guide][] ![guide] [Alone] [^note]\n\n' + defs;
   await rendering()(source, '[译][ref] ![译][ref] [译][Guide] ![译][guide] [译] [^note]\n\n' +
-    defs.replace('Details', '译'), /Title|relative|note|ref/);
+    defs.replace('Details', '译'));
   const guard = protect(source);
   assert.equal(guard.restore(guard.masked), source);
   await rendering()('See [Guide]\n\n[Guide]: file', '译 [译][Guide]\n\n[Guide]: file');
@@ -583,7 +591,7 @@ test('indented Chinese prose is translated and indented code stays', () => {
 test('image punctuation, destinations and multiline HTML tags survive', async () => {
   const tag = '<span\n class="Example"\n title="Details > Example">';
   await rendering((s) => s.replaceAll('!', '！'))('Look! ![Preview](img(large).png) ![](empty.png) ' + tag + 'Description</span>',
-    '译！ ![译](img(large).png) ![](empty.png) ' + tag + '译</span>', /Example|Details|img|span/);
+    '译！ ![译](img(large).png) ![](empty.png) ' + tag + '译</span>');
 });
 
 test('task states, ordered numbers, table pipes and alignment are repaired before validation', async () => {
@@ -598,12 +606,12 @@ test('inline math, indented code and code elements leave prices and list prose r
   const code = '<pre class="source">Keep\nthis</pre> <code>Other</code>';
   const sample = '    echo Keep\n    echo Other';
   await rendering()(`Use ${math}. Pay $5 and $10.\n\n${sample}\n\n${code}\n\n- List\n\n    Continue here`,
-    `译 ${math.replace('and', '译')}. 译 $5 译 $10.\n\n${sample}\n\n${code}\n\n- 译\n\n    译 译`, /echo|Keep|Other|mc/);
+    `译 ${math.replace('and', '译')}. 译 $5 译 $10.\n\n${sample}\n\n${code}\n\n- 译\n\n    译 译`);
 });
 
 test('issue and pull references keep their spelling while hashtags remain readable', async () => {
   await rendering((s) => s.replaceAll('#', '＃'))('See #7 and my-org/my.repo#42. Ask #Support',
-    '译 #7 译 my-org/my.repo#42. 译 ＃译', /org|repo|42\./);
+    '译 #7 译 my-org/my.repo#42. 译 ＃译');
 });
 
 test('literal scans stay bounded on 200,000 characters per syntax family', () => {
@@ -617,4 +625,140 @@ test('literal scans stay bounded on 200,000 characters per syntax family', () =>
     assert.ok(performance.now() - start < 1000, pattern);
     assert.equal(guard.restore(guard.masked), text);
   }
+});
+
+test('inbound prose defaults to translation, including mixed scripts and a Russian usage report', async () => {
+  const requests = [];
+  const examples = new Map([
+    ['Проверь расход токенов', 'Check token usage'],
+    ['No cambies nada', 'Do not change anything'],
+    ['Bitte die Datei lesen', 'Please read the file'],
+    ['変更を確認してください', 'Please check the changes'],
+    ['테스트를 실행해 주세요', 'Please run the tests'],
+    ['Please revisa también 这个 archivo', 'Please also check this file'],
+    ['راجع النتائج', 'Review the results'],
+    ['no', 'no'],
+  ]);
+  const translate = model((s) => {
+    requests.push(s);
+    for (const [from, to] of examples) s = s.replace(from, to);
+    return s;
+  });
+  for (const [from, to] of examples) assert.equal(await translate(from, 'in'), to);
+  assert.deepEqual(requests, [...examples.keys()]);
+  const usage = '\n\n"usage": {\n  "prompt_tokens": 143,\n  "completion_tokens": 52,\n  "total_tokens": 195\n}';
+  assert.equal(await translate('Проверь расход токенов' + usage, 'in'), 'Check token usage' + usage);
+  assert.equal(requests.at(-1), 'Проверь расход токенов' + usage);
+  assert.equal(await translate('npm test', 'in'), 'npm test');
+  let attempts = 0;
+  const retry = model((s) => ++attempts === 1 ? s : 'Please check the file');
+  assert.equal(await retry('Por favor revisa el archivo', 'in'), 'Please check the file');
+  assert.equal(attempts, 2);
+  for (const source of ['Не меняй файлы', '変更しないで', '그대로 두세요', 'لا تعدل الملفات'])
+    await assert.rejects(model((s) => s)(source, 'in'), /untranslated/);
+});
+
+test('clear English bypasses only an English target, other targets receive Latin prose too', async () => {
+  const calls = [];
+  const translate = model((s) => calls.push(s) && 'Unexpected');
+  for (const s of ['OK', 'Yes!', 'continue', '  Please review the changes in `file.ts`.  ',
+    'This message came from another agent. Do not edit any files.', '`npm test` 42'])
+    assert.equal(await translate(s, 'in'), s);
+  assert.deepEqual(calls, []);
+  for (const [modelLanguage, result] of [['ja', '続けてください'], ['ko', '계속하세요'], ['ru', 'Продолжай'], ['de', 'Weiter']]) {
+    const t = model((s) => (calls.push(s), result), { ...local, modelLanguage });
+    assert.equal(await t('Continue', 'in'), result);
+  }
+  assert.deepEqual(calls, Array(4).fill('Continue'));
+});
+
+test('Japanese, Korean and Russian replies need Chinese, quoted names can stay', async () => {
+  for (const source of ['変更を確認しました。', '작업 완료', 'Готово.', '检查結果を見てください。']) {
+    let calls = 0;
+    const t = model((s) => ++calls === 1 ? s : '检查完成。');
+    assert.equal(await t(source, 'out'), '检查完成。');
+    assert.equal(calls, 2);
+    await assert.rejects(model((s) => s)(source, 'out'), /untranslated/);
+  }
+  const text = '这里的“さくら”是人名。';
+  assert.equal(await model(() => '意外翻译')(text, 'out'), text);
+});
+
+test('direct literals survive overlap, repetition, word boundaries and extra occurrences', async () => {
+  const source = 'Check src/a.ts and src/a.ts:12 then src/a.ts and `npm test` at [home](https://a.example/b).';
+  const result = '检查 src/a.ts:12 和 src/a.ts 再看 src/a.ts 以及 `npm test` 和 [首页](https://a.example/b)。';
+  const calls = [];
+  assert.equal(await model((s) => (calls.push(s), result))(source, 'out'), result);
+  assert.deepEqual(calls, [source]);
+  const guard = protect('Use src/a.ts and src/a.ts');
+  const [first, second] = keysOf(guard.masked);
+  assert.equal(guard.hide(guard.masked, 'xsrc/a.ts src/a.tsx src/a.ts src/a.ts src/a.ts'),
+    'xsrc/a.ts src/a.tsx ' + first + ' ' + second + ' src/a.ts');
+});
+
+test('lost, altered and foreign markers retry directly then with all literals and numbers hidden', async () => {
+  for (const bad of ['检查 123', '检查 src/a.tsx 123', '检查 src/a.ts ⟦unknown⟧ 123', '检查 src/a.ts ⟧ 123']) {
+    const calls = [];
+    const t = model((s) => {
+      calls.push(s);
+      return calls.length < 3 ? bad : s.replace('Check', '检查');
+    }, { ...local, context: true });
+    const source = 'Check src/a.ts 123';
+    assert.equal(await t(source, 'out', { sessionId: 'test' }), '检查 src/a.ts 123');
+    assert.deepEqual(calls.slice(0, 2), [finalRequest('Simplified Chinese', source), source]);
+    assert.equal(calls.length, 3);
+    assert.match(calls[2], /^Check ⟦[a-f0-9]+_0⟧ ⟦[a-f0-9]+_0⟧$/);
+  }
+});
+
+test('code next to prose is isolated and never sent', async () => {
+  for (const block of ['```js\nrun()\n```', '~~~sh\necho hello\n~~~', '\n    run()\n    next()']) {
+    const calls = [];
+    const t = model((s) => (calls.push(s), s.replace('Start', '开始').replace('End', '结束')));
+    assert.equal(await t('Start\n' + block + '\nEnd', 'out'), '开始\n' + block + '\n结束');
+    assert.deepEqual(calls, ['Start\n\nEnd']);
+    assert.equal(await t(block + '\nEnd', 'out'), block + '\n结束');
+    assert.equal(await t('Start\n' + block + '  ', 'out'), '开始\n' + block + '  ');
+    assert.deepEqual(calls.slice(1), ['End', 'Start']);
+  }
+});
+
+test('foreign letters in Chinese text do not make it foreign', async () => {
+  let calls = 0;
+  const t = model((s) => (calls++, s.replace('The screen shows', '屏幕会依次显示')));
+  assert.equal(await t('The screen shows あ, 한, Я.', 'out'), '屏幕会依次显示 あ, 한, Я.');
+  assert.equal(await t('屏幕会依次显示 あ、한、Я。', 'out'), '屏幕会依次显示 あ、한、Я。');
+  assert.equal(calls, 1);
+});
+test('a long English message passes as it is, except for a part in another language', async () => {
+  const brief =
+    '## Rules\n\n- Match existing style\n\nRead the plan first, then fix the parser and run all of the tests before you report. Do not push, and do not change the settings of the service.';
+  const calls = [];
+  const t = model((s) => (calls.push(s), 'Fix this please'));
+  assert.equal(await t(brief, 'in'), brief);
+  assert.equal(await t('User declined tool execution.', 'in'), 'User declined tool execution.');
+  assert.deepEqual(calls, []);
+  for (const own of ['arregla esto por favor', '帮我修好它', 'Исправь это']) {
+    assert.equal(await t(brief + '\n\n' + own, 'in'), brief + '\n\nFix this please');
+    assert.equal(calls.pop(), own);
+  }
+});
+test('indented prose in another script is translated', async () => {
+  const t = model((s) => s.replace('Пример:', 'Example:').replace('обычный текст', 'plain text'));
+  assert.equal(await t('Пример:\n\n    обычный текст', 'in'), 'Example:\n\n    plain text');
+});
+
+test('400,000-character reply with repeated literal prefixes finishes in bounded time', async (t) => {
+  const source = 'See src/a.ts:12 and src/a.ts. '.repeat(13333).padEnd(400000);
+  assert.equal(source.length, 400000);
+  const start = performance.now();
+  const translate = model((s) => s.replaceAll('See', '见').replaceAll('and', '和'));
+  const result = await translate(source, 'out');
+  const elapsed = performance.now() - start;
+  t.diagnostic('400,000 characters in ' + Math.round(elapsed) + ' ms');
+  assert.ok(result === source.replaceAll('See', '见').replaceAll('and', '和'));
+  assert.ok(elapsed < 5000);
+  const large = 'See `' + 'x'.repeat(399994) + '`';
+  const guard = protect(large);
+  assert.ok(guard.hide(guard.masked, large) === guard.masked);
 });

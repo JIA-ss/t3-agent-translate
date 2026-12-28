@@ -40,7 +40,7 @@ const exchange = (source, target, lang = 'English') => [
 function extendsRequest(previous, answer, next) {
   assert.deepEqual(next.messages.slice(0, -1), [...previous.messages, { role: 'assistant', content: answer }]);
 }
-test('stable prefix across directions and repeated ambiguous prompts; no raw literals', async () => {
+test('stable prefix with direct literals across directions and repeated ambiguous prompts', async () => {
   const { translate, calls } = fixture();
   const text = '检查 `hidden-fn`';
   await translate(text, 'in', yes);
@@ -49,12 +49,11 @@ test('stable prefix across directions and repeated ambiguous prompts; no raw lit
   assert.equal(calls.length, 3);
   const [first, reply, repeat] = calls;
   assert.equal(first.messages.length, 2);
-  assert.match(first.messages[1].content, /^Translate into English:\n检查 ⟦/);
-  const masked = first.messages[1].content.split('\n')[1];
-  extendsRequest(first, masked.replace('检查', 'Check'), reply);
+  assert.equal(first.messages[1].content, 'Translate into English:\n' + text);
+  extendsRequest(first, text.replace('检查', 'Check'), reply);
   extendsRequest(reply, '就绪', repeat);
   assert.equal(reply.messages.at(-1).content, 'Translate into Simplified Chinese:\nReady');
-  assert.doesNotMatch(JSON.stringify(calls), /hidden-fn|thread-A/);
+  assert.doesNotMatch(JSON.stringify(calls), /thread-A/);
 });
 test('parallel batches replay in order after restart, omitting code-only paragraphs', async (t) => {
   const { stateDir, file } = await storage(t);
@@ -143,7 +142,7 @@ test('compacted events replay locally without restoring old prefixes', async () 
   assert.equal(await translate('Ready', 'out', { ...yes, eventId: 'early', replay: true }), '就绪');
   assert.equal(calls.length, 31);
 });
-test('opt-in private history survives a restart without storing original code or identifiers', async (t) => {
+test('opt-in private history survives a restart without storing session identifiers', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'translation-session-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const a = fixture({ stateDir });
@@ -167,7 +166,7 @@ test('opt-in private history survives a restart without storing original code or
   for (const file of await readdir(stateDir)) {
     const p = join(stateDir, file);
     assert.equal((await stat(p)).mode & 0o077, 0);
-    assert.doesNotMatch((await readFile(p)).toString(), /privateFunction|thread-A/);
+    assert.doesNotMatch((await readFile(p)).toString(), /thread-A/);
   }
 });
 
@@ -213,21 +212,19 @@ test('reordered display literals keep their identities on replay after restart a
   const expected = '我从 `privateFile` 中删除了 `privateSetting`。';
   const a = fixture(context, ({ last, basic }) => {
     if (!last.includes('removed')) return basic;
-    const [setting, file] = last.match(/⟦[^⟧]+⟧/g);
+    const [setting, file] = last.match(/`[^`]+`/g);
     return `我从 ${file} 中删除了 ${setting}。`;
   });
   assert.equal(await a.translate(text, 'out', meta), expected);
   assert.equal(await a.translate(text, 'out', meta), expected);
   assert.equal(a.calls.length, 1);
   for (let i = 0; i < 15; i++) await a.translate('检查 ' + 'x'.repeat(100), 'in', yes);
-  assert.doesNotMatch(JSON.stringify(a.calls), /privateSetting|privateFile/);
+  assert.match(JSON.stringify(a.calls), /privateSetting.*privateFile/);
   a.translate.close();
   const b = fixture(context);
   assert.equal(await b.translate(text, 'out', { ...meta, replay: true }), expected);
   assert.equal(b.calls.length, 0);
   b.translate.close();
-  for (const file of await readdir(stateDir))
-    assert.doesNotMatch((await readFile(join(stateDir, file))).toString(), /privateSetting|privateFile/);
 });
 test('concurrent writers cannot silently replace history after a restart', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'translate-db-'));
@@ -366,13 +363,13 @@ test('unseen replay is translated once in isolation and kept out of live history
   assert.doesNotMatch(JSON.stringify(a.calls[2]), /Ready|就绪/);
 });
 
-test('visible rate pairs replay after reopening with private identifiers still masked', async (t) => {
+test('visible rates and literal file names replay after reopening', async (t) => {
   const stateDir = await mkdtemp(join(tmpdir(), 'translate-rate-pairs-'));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const text = 'The factor is 0.05x for Ruby 2.4 in `privateFile`.';
   const meta = { ...yes, eventId: 'rate' };
   const test = fixture({ stateDir }, ({ last }) => {
-    const [file] = last.match(/⟦[^⟧]+⟧/g);
+    const [file] = last.match(/`[^`]+`/g);
     return file + ' 中 Ruby 2.4 的倍率是 0.05x。';
   });
   const expected = '`privateFile` 中 Ruby 2.4 的倍率是 0.05x。';
@@ -383,9 +380,7 @@ test('visible rate pairs replay after reopening with private identifiers still m
   assert.equal(next.calls.length, 0);
   next.translate.close();
   assert.match(test.calls[0].messages.at(-1).content, /0\.05x for Ruby 2\.4/);
-  assert.doesNotMatch(JSON.stringify(test.calls), /privateFile/);
-  for (const file of await readdir(stateDir))
-    assert.doesNotMatch((await readFile(join(stateDir, file))).toString(), /privateFile/);
+  assert.equal(test.calls[0].messages.at(-1).content, 'Translate into Simplified Chinese:\n' + text);
 });
 
 async function storage(t) {
@@ -575,4 +570,72 @@ test('repeated revision conflicts fall back to memory and retry on the next writ
   db.exec('DROP TRIGGER conflict');
   await append(h, 'after');
   assert.deepEqual(sources((await read(store.open())).pairs), ['original', 'held', 'after']);
+});
+
+test('v0.4.9 keyed records replay in both directions and keep their exact prefix beside plain records', async (t) => {
+  const { stateDir } = await storage(t);
+  const settings = translatorSettings({ baseUrl: 'http://localhost:10000/v1', model: 'fake', context: { stateDir } }, '');
+  const open = () => createHistory({ ...settings, provider: 'codex' });
+  const old = {
+    source: '检查 ⟦0011223344_0⟧ 和 ⟦0011223344_1⟧',
+    target: 'Check ⟦0011223344_1⟧ then ⟦0011223344_0⟧',
+    role: 'user',
+    hash: 'keyed-v3:' + digest('in\0检查 `a` 和 `b`'),
+    reverse: digest('out\0Check `b` then `a`'),
+  };
+  const seed = open();
+  await seed.use(yes.sessionId, (tx) => {
+    tx.state.pairs.push(old);
+    tx.dirty = true;
+  });
+  seed.close();
+  const { translate, calls } = fixture({ stateDir });
+  const meta = { ...yes, replay: true };
+  assert.equal(await translate('检查 `a` 和 `b`', 'in', meta), 'Check `b` then `a`');
+  assert.equal(await translate('Check `b` then `a`', 'out', meta), '检查 `a` 和 `b`');
+  assert.equal(calls.length, 0);
+  await translate('检查 `new`', 'in', yes);
+  await translate('Ready', 'out', yes);
+  assert.deepEqual(calls[0].messages.slice(1, -1), exchange(old.source, old.target));
+  extendsRequest(calls[0], 'Check `new`', calls[1]);
+  translate.close();
+  const stored = open();
+  await stored.use(yes.sessionId, ({ state }) => {
+    assert.deepEqual(state.pairs[0], old);
+    assert.deepEqual(state.pairs[1], {
+      source: '检查 `new`', target: 'Check `new`', role: 'user', event: null,
+      hash: 'plain-v4:' + digest('in\0检查 `new`'),
+      reverse: 'plain-v4:' + digest('out\0Check `new`'),
+    });
+  });
+  stored.close();
+});
+
+test('credentials stay out of direct requests, subsequent prefixes and persistent records', async (t) => {
+  const { stateDir, file } = await storage(t);
+  const { translate, calls } = fixture({ stateDir });
+  const token = 'sk-' + 'X'.repeat(32);
+  const samples = [token, '`export TOKEN=' + token + '`', 'https://a.example/?access_token=' + token,
+    '[link](https://a.example/?key=' + token + ')', '`password="sensitive value"`'];
+  assert.equal(await translate(token, 'in', yes), token);
+  assert.equal(calls.length, 0);
+  for (const value of samples) {
+    const source = '检查 src/main.js ' + value;
+    const target = source.replace('检查', 'Check');
+    assert.equal(await translate(source, 'in', yes), target);
+    assert.equal(await translate(target, 'out', { ...yes, replay: true }), source);
+  }
+  await translate('运行', 'in', yes);
+  translate.close();
+  assert.equal(calls.length, samples.length + 1);
+  const privateText = /XXXXXXXX|sensitive value/;
+  assert.doesNotMatch(JSON.stringify(calls), privateText);
+  const db = (await readFile(file)).toString();
+  assert.doesNotMatch(db, privateText);
+  assert.match(db, /src\/main\.js/);
+  for (let i = 0; i < samples.length; i++) {
+    const sent = calls[i].messages.at(-1).content.split('\n')[1];
+    assert.match(sent, /src\/main\.js .*⟦/);
+    extendsRequest(calls[i], sent.replace('检查', 'Check'), calls[i + 1]);
+  }
 });

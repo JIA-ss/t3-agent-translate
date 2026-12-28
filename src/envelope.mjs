@@ -10,6 +10,9 @@ const bounds = 'Element bounds are pixels in the attached image; omitted bounds 
 const attachment = /^\[Attached [^"\r\n]{1,50} ".+" (?:is saved at: |is unavailable: could not resolve a saved path for attachment ')/;
 const truncated = '[Optional captured-window context was truncated to fit the prompt budget. Attachments are listed above.]';
 
+// T3 reports a finished command and the end of its output as a whole message.
+const report = /^Background command completed(?: \(exit -?\d+\))?: /;
+
 function json(line) {
   try {
     JSON.parse(line);
@@ -61,6 +64,7 @@ function composer(lines, start) {
 }
 
 export function evidence(text) {
+  if (report.test(text)) return [{ start: 0, end: text.length }];
   const ranges = [];
   const starts = new Map();
   for (const match of text.matchAll(/<(\/?)external_([\w.-]+)(?: updated_at="[^"\r\n]*")?>/g)) {
@@ -123,7 +127,7 @@ export function evidenceOnly(text) {
 // Process only the gaps. Keep machine text out of translation and history,
 // even when it contains something that looks like another T3 envelope.
 export function splitEnvelope(text) {
-  if (!/external_|<t3_context |\[Attached |captured-window|t3_submit_output/.test(text)) return null;
+  if (!report.test(text) && !/external_|<t3_context |\[Attached |captured-window|t3_submit_output/.test(text)) return null;
   const ranges = evidence(text);
   if (!ranges.length) return null;
   return async (translate, fields) => {

@@ -34,13 +34,14 @@
     "note": "Capturas de la aplicación web de T3 a tamaño de móvil."
   },
   "privacy": {
-    "title": "El código se oculta antes",
-    "lead": "El código, las rutas, los enlaces y todo lo que parece una clave se sustituye por marcadores y luego vuelve intacto. La detección no es infalible: para trabajo confidencial, usa un traductor local.",
-    "steps": ["Tú escribes", "El traductor recibe", "El traductor devuelve", "El agente recibe"],
+    "title": "Lo que recibe el traductor",
+    "lead": "El texto del chat llega tal cual al traductor que elijas. Después, el complemento comprueba que el código, las rutas y los enlaces no hayan cambiado. Los bloques de código no se envían y las claves reconocidas se ocultan antes. No se reconocen todas las claves: para trabajo confidencial, usa un traductor local.",
+    "steps": ["Tú escribes", "El traductor recibe", "El agente recibe"],
     "table": ["Contenido", "Traductor", "Agente"],
     "rows": [
-      ["Texto del chat", "Original", "Traducción"],
-      ["Código, rutas y enlaces del texto", "Marcador", "Original"],
+      ["Texto con código, rutas y enlaces en la frase", "Original", "Traducción"],
+      ["Bloques de código", "Nunca se envía", "Sin cambios"],
+      ["Claves reconocidas", "Marcador", "Original"],
       ["Comandos, herramientas, permisos", "Nunca se envía", "Sin cambios"],
       ["Adjuntos, imágenes, resultados", "Nunca se envía", "Sin cambios"]
     ],
@@ -63,7 +64,7 @@
   "faq": {
     "title": "Preguntas",
     "items": [
-      ["¿Puedo hablar en un idioma distinto del chino?", "Todavía no. Puedes elegir entre ocho idiomas para el agente, pero tu lado es por ahora siempre chino simplificado."],
+      ["¿Puedo escribir en un idioma distinto del chino?", "Sí. Escribe en cualquier idioma y el agente lo recibe en su idioma de trabajo, inglés de forma predeterminada. Por ahora, las respuestas se muestran siempre en chino simplificado."],
       ["¿Cambia el inicio de sesión, los permisos o las aprobaciones?", "No. Tu CLI sigue gestionando la sesión, el modelo, la facturación, las herramientas y las aprobaciones. El complemento solo traduce el chat. No revisa el contenido ni decide permisos."],
       ["¿Qué pasa si falla una traducción?", "Si tu mensaje no se puede traducir, se queda en T3 para que lo reintentes y nada sin traducir llega al modelo. Si no se puede traducir una respuesta, ves el original. La tarea puede haberse ejecutado ya, así que no hace falta enviarla otra vez."],
       ["¿Cómo lo quito?", "En los ajustes de proveedores de T3, vuelve a poner el comando de la CLI original. Los chats anteriores no cambian."]

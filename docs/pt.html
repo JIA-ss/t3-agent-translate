@@ -125,22 +125,22 @@
       <section class="pale" id="privacy">
         <div class="wrap">
           <div class="heading">
-            <h2>O código é coberto antes</h2>
-            <p>Código, caminhos, links e tudo o que parece uma chave viram marcadores e depois voltam intactos. A detecção não é infalível: para trabalho confidencial, use um tradutor local.</p>
+            <h2>O que o tradutor recebe</h2>
+            <p>O texto da conversa vai como está para o tradutor que você escolher. Depois, o plugin confere se código, caminhos e links voltaram iguais. Blocos de código não são enviados e as chaves reconhecidas são ocultadas antes. Nem toda chave é reconhecida: para trabalho confidencial, use um tradutor local.</p>
           </div>
           <div class="route">
             <ol>
               <li><b>Você digita</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
-              <li><b>O tradutor recebe</b><p lang="zh-CN">只检查 <mark>⟦53cf1bf09b_0⟧</mark>，不要修改文件。</p></li>
-              <li><b>O tradutor devolve</b><p lang="en" data-masked>Only inspect <mark>⟦53cf1bf09b_0⟧</mark>. Do not modify any files.</p></li>
+              <li><b>O tradutor recebe</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
               <li><b>O agente recebe</b><p lang="en" data-final>Only inspect <code>src/price.ts</code>. Do not modify any files.</p></li>
             </ol>
             <div class="ledger">
               <table>
                 <thead><tr><th scope="col">Conteúdo</th><th scope="col">Tradutor</th><th scope="col">Agente</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">Texto da conversa</th><td>Original</td><td>Tradução</td></tr>
-                  <tr><th scope="row">Código, caminhos e links no texto</th><td class="kept">Marcador</td><td>Original</td></tr>
+                  <tr><th scope="row">Texto com código, caminhos e links na frase</th><td>Original</td><td>Tradução</td></tr>
+                  <tr><th scope="row">Blocos de código</th><td class="kept">Nunca enviado</td><td>Sem alteração</td></tr>
+                  <tr><th scope="row">Chaves reconhecidas</th><td class="kept">Marcador</td><td>Original</td></tr>
                   <tr><th scope="row">Comandos, ferramentas, aprovações</th><td class="kept">Nunca enviado</td><td>Sem alteração</td></tr>
                   <tr><th scope="row">Anexos, imagens, resultados</th><td class="kept">Nunca enviado</td><td>Sem alteração</td></tr>
                 </tbody>
@@ -176,7 +176,7 @@
       <section class="wrap faq">
         <h2>Perguntas</h2>
         <div>
-          <details open><summary>Posso conversar em outro idioma além do chinês?</summary><p>Ainda não. Há oito idiomas para o agente, mas o seu lado é, por enquanto, sempre em chinês simplificado.</p></details>
+          <details open><summary>Posso escrever em outro idioma além do chinês?</summary><p>Sim. Escreva em qualquer idioma e o agente recebe o texto no idioma de trabalho dele, inglês por padrão. Por enquanto, as respostas aparecem sempre em chinês simplificado.</p></details>
           <details><summary>O login, as permissões ou as aprovações mudam?</summary><p>Não. Sua CLI continua cuidando do login, do modelo, da cobrança, das ferramentas e das aprovações. O plugin só traduz a conversa. Ele não avalia o conteúdo nem decide permissões.</p></details>
           <details><summary>E se uma tradução falhar?</summary><p>Se a sua mensagem não puder ser traduzida, ela fica no T3 para você tentar de novo e nada sem tradução chega ao modelo. Se uma resposta não puder ser traduzida, você vê o original. A tarefa pode já ter sido executada, então não é preciso enviá-la outra vez.</p></details>
           <details><summary>Como remover?</summary><p>Nas configurações de provedores do T3, volte o comando para a CLI original. As conversas antigas não mudam.</p></details>

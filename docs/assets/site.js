@@ -21,16 +21,12 @@ function show(key) {
   glyph.classList.remove('switching');
   void glyph.offsetWidth;
   glyph.classList.add('switching');
-  for (const [target, tag, value] of [
-    [document.querySelector('[data-masked]'), 'mark', '⟦53cf1bf09b_0⟧'],
-    [document.querySelector('[data-final]'), 'code', 'src/price.ts'],
-  ]) {
-    const file = document.createElement(tag);
-    file.textContent = value;
-    const [before, after] = key.dataset.request.split('{file}');
-    target.lang = key.value;
-    target.replaceChildren(before, file, after);
-  }
+  const target = document.querySelector('[data-final]');
+  const file = document.createElement('code');
+  file.textContent = 'src/price.ts';
+  const [before, after] = key.dataset.request.split('{file}');
+  target.lang = key.value;
+  target.replaceChildren(before, file, after);
 }
 // One tour through all languages after loading. Any choice ends it.
 let tour = null;

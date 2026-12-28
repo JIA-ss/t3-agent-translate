@@ -1,6 +1,6 @@
 <h1 align="center">T3 Agent Translate</h1>
 
-<p align="center"><strong>Chat in Chinese in T3 Code. Your coding agent works in English. Replies come back in Chinese.</strong></p>
+<p align="center"><strong>Write in any language in T3 Code. Your agent works in English by default. Read replies in Simplified Chinese.</strong></p>
 
 <p align="center">
   <a href="https://jia-ss.github.io/t3-agent-translate/en.html">Website</a> ·
@@ -16,10 +16,10 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.4.9">v0.4.9</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.5.0">v0.5.0</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
-## One conversation, two languages
+## Chat in your language
 
 The wrapper runs on your [T3 Code](https://t3.codes) host. Keep your CLI and sign-in, then choose a local or hosted translator. English is the default agent language. Japanese, Korean, German, French, Spanish, Portuguese and Russian are also available. Display text stays in Simplified Chinese.
 
@@ -35,7 +35,7 @@ The wrapper runs on your [T3 Code](https://t3.codes) host. Keep your CLI and sig
 This is a recording of T3 Code with the plugin and Codex. Waiting time is shortened. [The website](https://jia-ss.github.io/t3-agent-translate/en.html#demo) plays it next to the English text the agent received and wrote.
 
 > [!IMPORTANT]
-> **Your translator receives chat text.** Optional context can include earlier messages and summaries. Project rules, tools, files and approvals can reach the agent independently. Use a local translator for sensitive work and keep secrets out of chat. [Read the limitations](#security-and-limitations).
+> **Your translator receives chat text, including inline code, paths and links.** Fenced and indented code blocks stay out of translation requests. Optional context can include earlier messages and summaries. Project rules, tools, files and approvals can reach the agent independently. Use a local translator for sensitive work and keep secrets out of chat. [Read the limitations](#security-and-limitations).
 
 ## Adapters
 
@@ -114,7 +114,7 @@ The key file holds just the translator key. Store it outside the repository with
 <details>
 <summary><strong>Endpoint requirements and language codes</strong></summary>
 
-The wrapper appends `/chat/completions` to the base URL. HTTPS is required except on loopback. No redirects are followed. Custom endpoints must return a non-streaming chat completion with `finish_reason` set to `stop`. Select `en`, `ja`, `ko`, `de`, `fr`, `es`, `pt` or `ru` as the target for Chinese inputs. Non-Han input is assumed to be in the desired language already. Chinese display is fixed. Detection is heuristic, especially when languages share a writing system.
+The wrapper appends `/chat/completions` to the base URL. HTTPS is required except on loopback. No redirects are followed. Custom endpoints must return a non-streaming chat completion with `finish_reason` set to `stop`. Select `en`, `ja`, `ko`, `de`, `fr`, `es`, `pt` or `ru` as the agent language. You can mix languages in one message. Clear English passes through unchanged when the agent uses English. Replies appear in Simplified Chinese. Detection is heuristic, especially when languages share a writing system.
 
 </details>
 
@@ -141,7 +141,7 @@ Context is off by default. If the translation service is unavailable, T3 keeps t
 <details>
 <summary><strong>Translation scope, delivery and protocol compatibility</strong></summary>
 
-The Codex, Claude Code and Antigravity adapters translate conversation text without reviewing intent or permissions. Commands, tool calls and approvals pass through unchanged. The native client handles approvals. Text already in the target language needs no translation.
+The Codex, Claude Code and Antigravity adapters translate conversation text without reviewing intent or permissions. Commands, tool calls and approvals pass through unchanged. The native client handles approvals. The translator is asked to leave text already in the target language unchanged.
 
 Rejected Codex start/steer requests, Claude Code turns and ACP prompts stay out of durable translation history. Codex commits on the CLI's acknowledgment, even if subsequent execution fails. ACP stages the turn until the response arrives. Claude Code records a prompt once Claude starts answering it, so an interrupt later in the turn keeps what you have already read. A disconnect can drop unacknowledged text. Claude progress updates are translated without their signature. Questions, options and plans of all three agents are shown in Chinese. Your answer goes back in the agent's own wording, and only text you typed yourself is translated. Reports of Claude's subagents show the same translation wherever T3 displays them. Ordinary reasoning summaries, other approvals and tool calls pass through unchanged outside the translation history. Quotations included in ordinary messages remain chat text.
 
@@ -197,16 +197,16 @@ All three adapters use the same context engine. Put the following field inside `
 }
 ```
 
-- **Append-only requests.** A fixed instruction comes first, then every earlier request with its translation exactly as sent, then the new text. Each request therefore starts with the whole previous one, and services with a prefix cache bill only the new part in full. On DeepSeek, 178 real replies in one session reached 99% cache hits, and shorter everyday chats 93%.
+- **Append-only requests.** A fixed instruction comes first, then every earlier request with its translation exactly as sent, then the new text. Each request therefore starts with the whole previous one, and services with a prefix cache bill only the new part in full. In an earlier DeepSeek test, 178 real replies in one session reached 99% cache hits, and shorter everyday chats 93%.
 - **Exceptions.** A very long message is translated in parallel parts, which later requests repeat in order. A retry of a failed part uses no context.
-- **What reaches the translator.** Masked chat text in chronological order and its translations. This includes plans, questions and answers, and for Claude also progress updates and reports of delegated tasks. A Claude subagent has a separate context. Structured tool results, reasoning, system instructions, attachments and images are excluded. Text copied into ordinary prose still counts as prose. The agent receives images and documents directly, and they are never sent to the translator.
+- **What reaches the translator.** Chat text and its translations in chronological order, including inline code, paths and links. This includes plans, questions and answers, and for Claude also progress updates and reports of delegated tasks. A Claude subagent has a separate context. Structured tool results, reasoning, system instructions, attachments and images are excluded. Text copied into ordinary prose still counts as prose. The agent receives images and documents directly, and they are never sent to the translator.
 - **Size.** `maxChars` counts the UTF-16 length of source and translation plus eight per record. With `"compaction": "follow"` the default is 240,000 on the official DeepSeek endpoint and 48,000 elsewhere. Keep it below your translation model's input budget. The current message has its own limit of 400,000 characters and is translated in parts. If a single turn outgrows the limit, the older half is dropped once, so the start of the following requests stays the same.
 - **Local trimming** is the default when context is enabled without a compaction setting. At 12,000 units the wrapper selects recent messages and older terminology statements locally. No summary call is made.
 - **Follow mode** is opt-in. Set `context.compaction` to `"follow"` as above. When the agent compacts its own context and this history still fits in a quarter of `maxChars`, nothing changes and the cache stays valid. Otherwise the newest quarter stays word for word and the agent's native summary replaces the rest as untrusted reference text. The wrapper never feeds translation summaries back into the coding agent.
-- **No usable native summary.** If older entries must go, one extra request asks the configured translation model for a short summary of them. It contains masked originals without display translations, raw tool payloads or attachments. Its output is capped at 1,024 tokens. It may add latency and cost.
+- **No usable native summary.** If older entries must go, one extra request asks the configured translation model for a short summary of them. The wrapper hides recognized code, paths and links in this request. It omits translations, raw tool payloads and attachments. Its output is capped at 1,024 tokens. It may add latency and cost.
 - **Limits and recovery.** A rejected or unavailable generated summary falls back to local trimming. Compaction changes the prefix once, so the next request misses the cache. Processes that share a session merge their records and never wait for each other's summary. If the store cannot be used, translation continues with history in memory.
-- **Persistence.** Optional SQLite stores masked originals, translations and enabled summaries locally in plaintext, partitioned by provider, native session, endpoint, model, language and translator credential. Use a private directory outside repositories (0700 on Unix, database 0600). Inactive sessions older than 30 days are removed when the store opens. A bounded replay archive per session keeps up to 512 displaced records and 128 KiB of their text. Stop the wrapper and remove its dedicated state directory to erase local history. Changing the key or model starts a fresh namespace. Memory mode retains up to 128 sessions.
-- **Resume.** A stable provider session ID is required. Missing IDs, forks, portable handoffs and new native sessions may start without context. A cached replay does not append duplicate messages. Unrecognized historical text can be translated on its own without seeding live context. A paragraph that fails a language, number or placeholder check is translated again on its own, then line by line. A brief network fault is retried once. Credential and balance errors are not. Rejected user input never reaches the agent. For replies, the wrapper preserves the original text if translation fails.
+- **Persistence.** Optional SQLite history stores messages, translations and enabled summaries locally in plaintext. This includes inline code, file paths and links. History is separate for each provider, native session, endpoint, model, language and translator credential. Use a private directory outside repositories (0700 on Unix, database 0600). Inactive sessions older than 30 days are removed when the store opens. A bounded replay archive per session keeps up to 512 displaced records and 128 KiB of their text. Stop the wrapper and remove its dedicated state directory to erase local history. Changing the key or model starts a fresh namespace. Memory mode retains up to 128 sessions.
+- **Resume.** A stable provider session ID is required. Missing IDs, forks, portable handoffs and new native sessions may start without context. A cached replay does not append duplicate messages. Unrecognized historical text can be translated on its own without seeding live context. A paragraph that fails a language, number or literal check is translated again on its own, then line by line. A brief network fault is retried once. Credential and balance errors are not. Rejected user input never reaches the agent. For replies, the wrapper preserves the original text if translation fails.
 
 ### How each agent signals completion
 
@@ -222,14 +222,14 @@ All three adapters use the same context engine. Put the following field inside `
 
 ## Security and limitations
 
-- Translation is opt-in. There is no default cloud key and no fallback service. Inbound translation errors and malformed placeholders block the translated turn. Codex and ACP return a local RPC error. Claude reports a local error for a blocked prompt. A rejected steer shows a notice and does not end an active task. Retry only after checking the session.
+- Translation is opt-in. There is no default cloud key and no fallback service. If the wrapper cannot translate your input and preserve its literals, it returns the turn for retry. Codex and ACP return a local RPC error. Claude reports a local error for a blocked prompt. A rejected steer shows a notice and does not end an active task. Retry only after checking the session.
 - What T3 attaches to a message reaches the agent exactly as T3 wrote it: saved file paths, captured windows, connected-app data, sender notes and selected context. Only the comments you typed there are translated. Markdown and T3 markers keep their exact form, including link targets, footnotes, alerts, task boxes, math, issue references and follow-up buttons.
 - The translator is told how Markdown and Chinese typography fit together, and small local repairs cover what it misses, so that translations render in T3's desktop and mobile apps. They restore list numbers, headings, quotes, task boxes, line breaks and table dividers from the source text, and move punctuation or add a space next to bold text, links, paths and formulas. Text that T3 already shows correctly is left alone. An amount becomes `\$5` only where T3 would really read a formula, as in `$5，按 6.7/$计算`. Text sent to the agent and your own messages do not get these spaces and escapes.
 - In Claude Code sessions, T3 delegated-task reports are recognised for every final status, including several reports in one message. Task metadata stays local. If a report cannot be translated, Claude receives T3's own `task_status` pointer to the result instead of losing the notification. Reading that result uses a tool, so its text is outside the translation contract and may be Chinese. A Chinese task title is left out.
 - If public reply translation fails, the original text remains visible. Only the lines that still fail after the retries are shown in their original language. Only fully validated translations enter history. A matching Claude result repeats the displayed answer without a second round of calls. Codex buffers deltas to paragraph or item completion. ACP groups adjacent text fragments. Claude waits for complete assistant text. Additional latency, different token counts and provider-visible differences are possible. Frame handling is ordered, so slow translations can also delay other messages on a shared CLI.
 - Conversation context is opt-in. Only an explicit state directory enables disk persistence. T3, the agent and the translation provider have their own retention policies. Historical text may be translated again during replay. Only ordinary chat messages are covered, and model history managed by the CLI remains separate from the displayed translation. Cross-provider handoffs may include displayed text.
-- The wrapper masks code, paths, URLs and recognized credential patterns before translation. It restores the original literals locally, including Chinese file names. Numbers and dates stay readable for the translator and are compared afterwards. The selected agent receives the translated text with those literals restored. Masking is best effort. Do not include real secrets in prompts.
-- Placeholders are restored by identity so word order can change. A missing, duplicated or unknown marker means the translation is incomplete. A retry uses the current text without context. This checks formatting only. Translation can still change meaning.
+- Inline code, commands, identifiers, paths and links in chat reach the translator as written. Fenced and indented code blocks do not go to the translator. Recognized credentials stay out of translation requests and saved history, even inside a link or code span. Detection is incomplete. Keep secrets out of chat.
+- The wrapper checks literals, numbers and dates after translation. If a literal changes or disappears, it retries the paragraph alone. The last attempt uses placeholders for literals and numbers. These checks cannot guarantee that the meaning stays the same.
 - T3 reads the transcript of a forked Claude skill directly from disk. That text bypasses the wrapper and stays in English.
 - No global system-prompt changes, account impersonation or attempts to hide the integration. Authentication and use of the installed agents remain subject to each vendor's terms. This project does not certify account eligibility or compatibility with future releases.
 

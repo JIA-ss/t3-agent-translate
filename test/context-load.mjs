@@ -30,7 +30,8 @@ function open() {
     const here = other === 'Pear' ? 'Cedar' : 'Pear';
     const history = messages.slice(1, -1);
     const raw = JSON.stringify(messages);
-    assert.ok(!raw.includes(other) && !raw.includes('sensitiveFn'));
+    assert.ok(!raw.includes(other));
+    assert.equal(body.includes('`sensitiveFn`'), latest.includes('Translate into English'));
     let length = 0;
     for (let i = 0; i < history.length; i += 2) length += size(history.slice(i, i + 2));
     peak = Math.max(peak, length);
@@ -43,11 +44,11 @@ function open() {
     } else if (prev) assert.deepEqual(history, prev);
     const inbound = latest.includes('Translate into English');
     processed++;
-    const markers = body.match(/⟦[^⟧]*⟧/g) ?? [];
+    const literals = body.match(/`sensitiveFn`/g) ?? [];
     const content = [
       inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
-      ...markers,
-      ...(body.replace(/⟦[^⟧]*⟧/g, ' ').match(/\d+/g) ?? []),
+      ...literals,
+      ...(body.match(/\d+/g) ?? []),
     ].join(' ');
     prior.set(here, [...messages.slice(1), { role: 'assistant', content }]);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
@@ -109,7 +110,7 @@ function followOpen() {
       const data = JSON.parse(messages.at(-1).content);
       assert.deepEqual(data.conversation, summarized.map(([request]) => [
         request.content.startsWith('Translate into English') ? 'user' : 'assistant',
-        source(request).replace(/⟦[^⟧]*⟧/gu, '[literal]'),
+        source(request).replace('`sensitiveFn`', '[literal]'),
       ]));
       assert.equal(data.previous, activeSummary);
       assert.doesNotMatch(JSON.stringify(data), /TRANSLATED|sensitiveFn/);
@@ -122,11 +123,11 @@ function followOpen() {
     const inbound = messages.at(-1).content.includes('Translate into English');
     if (expected) assert.ok(context[0].content.endsWith(expected));
     assert.deepEqual(context.slice(expected ? 1 : 0), exchanges.flat());
-    const markers = messages.at(-1).content.match(/⟦[^⟧]*⟧/g) ?? [];
+    const literals = messages.at(-1).content.match(/`sensitiveFn`/g) ?? [];
     const content = [
       inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
-      ...markers,
-      ...(messages.at(-1).content.replace(/⟦[^⟧]*⟧/g, ' ').match(/\d+/g) ?? []),
+      ...literals,
+      ...(messages.at(-1).content.match(/\d+/g) ?? []),
     ].join(' ');
     exchanges.push([messages.at(-1), { role: 'assistant', content }]);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });

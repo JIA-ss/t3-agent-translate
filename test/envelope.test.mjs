@@ -117,3 +117,9 @@ test('malformed envelope scans stay bounded', () => {
     assert.ok(performance.now() - start < 1000, fragment);
   }
 });
+
+test('a T3 report about a finished command and its output stays local', async () => {
+  const report = 'Background command completed (exit 1): npm test\n\nOutput tail:\n错误：没有找到文件\nОшибка в строке 3';
+  // The model would turn every word into 'Translated'.
+  await model()(report, report);
+});

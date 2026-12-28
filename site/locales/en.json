@@ -34,13 +34,14 @@
     "note": "Screenshots of the T3 web app at phone size."
   },
   "privacy": {
-    "title": "Code is covered before translation",
-    "lead": "Code, paths, links and anything that looks like a key become placeholders and return unchanged afterwards. Detection is best effort, so use a local translator for sensitive work.",
-    "steps": ["You type", "Translator receives", "Translator returns", "Agent receives"],
+    "title": "What the translator gets",
+    "lead": "Chat text goes to the translator you choose as it is. Afterwards the plugin checks that code, paths and links came back unchanged. Code blocks are not sent, and keys it recognizes are hidden first. It cannot recognize every key, so use a local translator for sensitive work.",
+    "steps": ["You type", "Translator receives", "Agent receives"],
     "table": ["Content", "Translator", "Agent"],
     "rows": [
-      ["Chat text", "Original", "Translation"],
-      ["Code, paths and links in it", "Placeholder", "Original"],
+      ["Chat text with inline code, paths and links", "Original", "Translation"],
+      ["Code blocks", "Never sent", "Unchanged"],
+      ["Recognized keys", "Placeholder", "Original"],
       ["Commands, tool calls, approvals", "Never sent", "Unchanged"],
       ["Attachments, images, tool output", "Never sent", "Unchanged"]
     ],
@@ -63,7 +64,7 @@
   "faq": {
     "title": "Questions",
     "items": [
-      ["Can I chat in a language other than Chinese?", "Not yet. You can choose from eight agent languages, but your side is always Simplified Chinese for now."],
+      ["Can I write in a language other than Chinese?", "Yes. Write in any language and the agent gets it in its own working language, English by default. Replies are always shown in Simplified Chinese for now."],
       ["Does it change sign-in, permissions or approvals?", "No. Your CLI still handles sign-in, the model, billing, tools and approvals. The plugin translates chat text. It does not review content or judge permissions."],
       ["What if a translation fails?", "If your message cannot be translated, it stays in T3 for you to retry and nothing untranslated reaches the model. If a reply cannot be translated, you see the original. The task may already have run, so there is no need to send it again."],
       ["How do I remove it?", "Set the command in T3’s provider settings back to the original CLI. Earlier chats are not affected."]

@@ -125,22 +125,22 @@
       <section class="pale" id="privacy">
         <div class="wrap">
           <div class="heading">
-            <h2>El código se oculta antes</h2>
-            <p>El código, las rutas, los enlaces y todo lo que parece una clave se sustituye por marcadores y luego vuelve intacto. La detección no es infalible: para trabajo confidencial, usa un traductor local.</p>
+            <h2>Lo que recibe el traductor</h2>
+            <p>El texto del chat llega tal cual al traductor que elijas. Después, el complemento comprueba que el código, las rutas y los enlaces no hayan cambiado. Los bloques de código no se envían y las claves reconocidas se ocultan antes. No se reconocen todas las claves: para trabajo confidencial, usa un traductor local.</p>
           </div>
           <div class="route">
             <ol>
               <li><b>Tú escribes</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
-              <li><b>El traductor recibe</b><p lang="zh-CN">只检查 <mark>⟦53cf1bf09b_0⟧</mark>，不要修改文件。</p></li>
-              <li><b>El traductor devuelve</b><p lang="en" data-masked>Only inspect <mark>⟦53cf1bf09b_0⟧</mark>. Do not modify any files.</p></li>
+              <li><b>El traductor recibe</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
               <li><b>El agente recibe</b><p lang="en" data-final>Only inspect <code>src/price.ts</code>. Do not modify any files.</p></li>
             </ol>
             <div class="ledger">
               <table>
                 <thead><tr><th scope="col">Contenido</th><th scope="col">Traductor</th><th scope="col">Agente</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">Texto del chat</th><td>Original</td><td>Traducción</td></tr>
-                  <tr><th scope="row">Código, rutas y enlaces del texto</th><td class="kept">Marcador</td><td>Original</td></tr>
+                  <tr><th scope="row">Texto con código, rutas y enlaces en la frase</th><td>Original</td><td>Traducción</td></tr>
+                  <tr><th scope="row">Bloques de código</th><td class="kept">Nunca se envía</td><td>Sin cambios</td></tr>
+                  <tr><th scope="row">Claves reconocidas</th><td class="kept">Marcador</td><td>Original</td></tr>
                   <tr><th scope="row">Comandos, herramientas, permisos</th><td class="kept">Nunca se envía</td><td>Sin cambios</td></tr>
                   <tr><th scope="row">Adjuntos, imágenes, resultados</th><td class="kept">Nunca se envía</td><td>Sin cambios</td></tr>
                 </tbody>
@@ -176,7 +176,7 @@
       <section class="wrap faq">
         <h2>Preguntas</h2>
         <div>
-          <details open><summary>¿Puedo hablar en un idioma distinto del chino?</summary><p>Todavía no. Puedes elegir entre ocho idiomas para el agente, pero tu lado es por ahora siempre chino simplificado.</p></details>
+          <details open><summary>¿Puedo escribir en un idioma distinto del chino?</summary><p>Sí. Escribe en cualquier idioma y el agente lo recibe en su idioma de trabajo, inglés de forma predeterminada. Por ahora, las respuestas se muestran siempre en chino simplificado.</p></details>
           <details><summary>¿Cambia el inicio de sesión, los permisos o las aprobaciones?</summary><p>No. Tu CLI sigue gestionando la sesión, el modelo, la facturación, las herramientas y las aprobaciones. El complemento solo traduce el chat. No revisa el contenido ni decide permisos.</p></details>
           <details><summary>¿Qué pasa si falla una traducción?</summary><p>Si tu mensaje no se puede traducir, se queda en T3 para que lo reintentes y nada sin traducir llega al modelo. Si no se puede traducir una respuesta, ves el original. La tarea puede haberse ejecutado ya, así que no hace falta enviarla otra vez.</p></details>
           <details><summary>¿Cómo lo quito?</summary><p>En los ajustes de proveedores de T3, vuelve a poner el comando de la CLI original. Los chats anteriores no cambian.</p></details>

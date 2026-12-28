@@ -10,7 +10,7 @@ const sentence = (line) => !code.test(line) && words(line.replace(/\([^()]*\)|\]
 
 // Split masked text into independently translatable units and keep every byte
 // of whitespace between them. Joining the unchanged units returns the input.
-export function splitUnits(masked, limit = 4000) {
+export function splitUnits(masked, limit = 4000, blocks = new Set()) {
   const units = [];
   const add = (text) => {
     const core = text.trim();
@@ -22,7 +22,19 @@ export function splitUnits(masked, limit = 4000) {
     const start = text.indexOf(core);
     units.push({ before: text.slice(0, start), core, after: text.slice(start + core.length) });
   };
-  for (const paragraph of masked.split(/(?<=\n[ \t]*\r?\n)(?![ \t]*\r?\n)/)) {
+  // Isolate code even when the surrounding prose has no blank line.
+  function* paragraphs() {
+    const blank = /(?<=\n[ \t]*\r?\n)(?![ \t]*\r?\n)/;
+    let start = 0;
+    for (const match of masked.matchAll(/^[ \t]*(⟦[^⟦⟧\n]*⟧)[ \t]*\r?$/gm)) {
+      if (!blocks.has(match[1])) continue;
+      yield* masked.slice(start, match.index).split(blank);
+      yield match[0];
+      start = match.index + match[0].length;
+    }
+    yield* masked.slice(start).split(blank);
+  }
+  for (const paragraph of paragraphs()) {
     if (paragraph.length <= limit) {
       add(paragraph);
       continue;
@@ -58,10 +70,41 @@ function cut(line, limit) {
   return line ? [...pieces, line] : pieces;
 }
 
-export function needsTranslation(core, inbound, japanese) {
+const quoted = /“[^”\n]*”|"[^"\n]*"|'[^'\n]*'|‘[^’\n]*’|「[^」\n]*」|《[^》\n]*》/g;
+// Chinese text can quote a foreign letter or name. Japanese, Korean and Russian
+// text consists of them.
+function notChinese(prose) {
+  const text = prose.replace(quoted, ' ');
+  const foreign = text.match(/[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}]/gu) ?? [];
+  return foreign.length > (text.match(/\p{Script=Han}/gu) ?? []).length / 2;
+}
+const english = /^(?:the|this|these|that|those|there|here|and|with|from|for|your|you|our|their|its|they|them|which|what|when|where|why|how|have|will|would|should|could|does|don't|not|please|already|only|without|before|after|then|if|can|must|is|are|it|user)$/i;
+const otherLatin = /\b(?:el|los|las|que|por|para|una|favor|der|das|und|nicht|bitte|ist|eine|les|des|une|pour|dans|il|che|sono|uma|com|isso)\b/i;
+const otherLetters = /(?![a-zA-Z])\p{L}/u;
+function clearlyEnglish(prose) {
+  if (otherLetters.test(prose)) return false;
+  const list = words(prose);
+  if (list.length === 1 && /^(?:ok|okay|yes|continue|thanks|done|proceed|sure|stop)$/i.test(list[0])) return true;
+  return list.length >= 2 && list.filter((word) => english.test(word)).length >= Math.ceil(list.length / 5);
+}
+// A heading or a short list item says little about its language. In a long
+// English message, such as a brief from another agent, it is English too.
+export function englishMessage(prose) {
+  const list = words(prose);
+  const typical = list.filter((word) => english.test(word)).length;
+  const short = list.filter((word) => /^(?:of|to|in|on|by|or|as|at|be|an|all|any|no)$/i.test(word)).length;
+  return list.length >= 20 && typical >= 3 && typical + short >= list.length / 6;
+}
+
+export function needsTranslation(core, inbound, modelLanguage, inEnglish = false) {
   const prose = withoutKeys(core);
   if (!/\p{L}/u.test(prose)) return false;
-  if (inbound) return japanese || han.test(prose);
+  if (inbound)
+    return (
+      modelLanguage !== 'en' ||
+      (inEnglish ? otherLetters.test(prose) || otherLatin.test(prose) : !clearlyEnglish(prose))
+    );
+  if (notChinese(prose)) return true;
   return !han.test(prose) || /(?:\b(?:hello|hi|yes|no|thanks|ok)\b|[a-z]{3,}\s+[a-z]{2,})/i.test(prose);
 }
 
@@ -131,26 +174,30 @@ const letters = (value) => (withoutKeys(value).match(/\p{L}/gu) ?? []).length;
 function wrongLength(source, result, inbound) {
   const from = letters(source);
   const to = letters(result);
-  if (!inbound) return (from > 250 && to < from * 0.12) || to > from + 60;
-  const chinese = (withoutKeys(source).match(/\p{Script=Han}/gu) ?? []).length;
-  return (chinese > 60 && to < chinese * 0.6) || to > chinese * 14 + (from - chinese) * 3 + 200;
+  if (from > 250 && to < from * 0.12) return true;
+  if (!inbound) return to > from + 60;
+  const cjk = (withoutKeys(source).match(/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Hangul}]/gu) ?? []).length;
+  return (cjk > 60 && to < cjk * 0.6) || to > cjk * 14 + (from - cjk) * 3 + 200;
 }
 
 // Returns null, or { reason, usable }. A usable result is retried once, and
 // shown if the retry is no better. Anything else is never shown or sent.
-export function inspect(source, result, { inbound, japanese }) {
+export function inspect(source, result, { inbound, modelLanguage }) {
   const prose = withoutKeys(result);
   if (!/\p{L}/u.test(prose)) return { reason: 'untranslated reply', usable: false };
   // One line that comes back as several is an answer, not a translation.
   if (rows(source).length === 1 && rows(result).length > 1) return { reason: 'layout mismatch', usable: false };
   if (inbound) {
-    if (!japanese && han.test(prose)) {
-      // Quoted interface text and names can legitimately stay Chinese.
-      const bare = prose.replace(/“[^”\n]*”|"[^"\n]*"|'[^'\n]*'|‘[^’\n]*’|「[^」\n]*」|《[^》\n]*》|\([^)\n]*\)|（[^）\n]*）/g, ' ');
-      const count = (bare.match(/\p{Script=Han}/gu) ?? []).length;
-      if (count > words(result).length) return { reason: 'untranslated input', usable: false };
-      if (count) return { reason: 'untranslated input', usable: true };
+    if (!['ja', 'ko', 'ru'].includes(modelLanguage)) {
+      // Quoted interface text and names can legitimately keep their script.
+      const bare = prose.replace(quoted, ' ').replace(/\([^)\n]*\)|（[^）\n]*）/g, ' ');
+      const body = /\p{L}/u.test(bare) ? bare : prose;
+      const count = (body.match(/(?!\p{Script=Latin})\p{L}/gu) ?? []).length;
+      if (count > words(body).length) return { reason: 'untranslated input', usable: false };
+      if (count || (source === result && sentence(prose))) return { reason: 'untranslated input', usable: true };
     }
+  } else if (notChinese(prose)) {
+    return { reason: 'untranslated reply', usable: han.test(prose) && result !== source };
   } else if (!han.test(prose)) {
     const left = words(result);
     if (result.split('\n').some(sentence)) return { reason: 'untranslated reply', usable: false };
@@ -158,7 +205,6 @@ export function inspect(source, result, { inbound, japanese }) {
     if (left.some((word) => /^[a-z]{3,}$/.test(word))) return { reason: 'untranslated reply', usable: true };
   } else {
     const lines = new Set(source.split('\n').map((line) => line.trim()));
-    const quoted = /“[^”\n]*”|"[^"\n]*"/g;
     if (
       result
         .split('\n')

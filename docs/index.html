@@ -134,22 +134,22 @@
       <section class="pale" id="privacy">
         <div class="wrap">
           <div class="heading">
-            <h2>代码先遮住，再送去翻译</h2>
-            <p>代码、路径、链接和看起来像密钥的内容会换成占位符，译完再原样放回。插件尽力识别，但不保证没有遗漏，敏感对话请用本地翻译。</p>
+            <h2>哪些内容会发给翻译</h2>
+            <p>聊天文字原样发给你选的翻译服务，代码、路径和链接译完逐一核对，一个字符都不能变。代码块不发送，识别出的密钥会先遮住。识别不保证没有遗漏，敏感对话请用本地翻译。</p>
           </div>
           <div class="route">
             <ol>
               <li><b>你输入</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
-              <li><b>翻译服务收到</b><p lang="zh-CN">只检查 <mark>⟦53cf1bf09b_0⟧</mark>，不要修改文件。</p></li>
-              <li><b>翻译服务返回</b><p lang="en" data-masked>Only inspect <mark>⟦53cf1bf09b_0⟧</mark>. Do not modify any files.</p></li>
+              <li><b>翻译服务收到</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
               <li><b>智能体收到</b><p lang="en" data-final>Only inspect <code>src/price.ts</code>. Do not modify any files.</p></li>
             </ol>
             <div class="ledger">
               <table>
                 <thead><tr><th scope="col">内容</th><th scope="col">翻译服务</th><th scope="col">智能体</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">对话正文</th><td>收到原文</td><td>收到译文</td></tr>
-                  <tr><th scope="row">正文里的代码、路径、链接</th><td class="kept">只见占位符</td><td>收到原文</td></tr>
+                  <tr><th scope="row">对话正文，含行内代码、路径、链接</th><td>收到原文</td><td>收到译文</td></tr>
+                  <tr><th scope="row">代码块</th><td class="kept">不经过</td><td>原样通过</td></tr>
+                  <tr><th scope="row">识别出的密钥</th><td class="kept">只见占位符</td><td>收到原文</td></tr>
                   <tr><th scope="row">命令、工具调用、审批</th><td class="kept">不经过</td><td>原样通过</td></tr>
                   <tr><th scope="row">附件、图片、工具结果</th><td class="kept">不经过</td><td>原样通过</td></tr>
                 </tbody>
@@ -185,7 +185,7 @@
       <section class="wrap faq">
         <h2>常见问题</h2>
         <div>
-          <details open><summary>能用中文以外的语言和它聊吗？</summary><p>还不行。智能体的工作语言有八种可选，你这一侧目前固定为简体中文。</p></details>
+          <details open><summary>能用中文以外的语言提问吗？</summary><p>可以。你用什么语言写，智能体都会收到它的工作语言，默认是英文。回复目前统一显示为简体中文。</p></details>
           <details><summary>会影响登录、权限或审批吗？</summary><p>不会。登录、调用模型、计费、工具和审批仍由原来的 CLI 负责。插件只翻译对话文字，不审核内容，也不判断权限。</p></details>
           <details><summary>翻译失败了怎么办？</summary><p>提问译不出来时，原文留在 T3 里等你重试，不会把未翻译的内容发给模型。回复译不出来时直接显示原文，任务可能已经执行，不用重新派发。</p></details>
           <details><summary>怎么卸载？</summary><p>在 T3 的提供方设置里把命令改回原来的 CLI。以前的聊天记录不受影响。</p></details>

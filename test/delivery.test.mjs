@@ -447,7 +447,8 @@ test('Claude restores an invalid paragraph from source while keeping validated t
   });
   assert.equal(final.result, display);
   assert.equal(a.calls.length, 5);
-  assert.ok(a.calls.slice(1).every((c) => !/Ready|Done|privateName/.test(JSON.stringify(c))));
+  assert.equal(a.calls[1].messages.at(-1).content, 'Checked `privateName`.');
+  assert.ok(a.calls.slice(2).every((c) => !/Ready|Done|privateName/.test(JSON.stringify(c))));
   await a.rewriteInput(claudeUser('开始'));
   assert.doesNotMatch(JSON.stringify(a.calls.at(-1)), /第一段|丢失文件名|privateName|Checked/);
   a.close();

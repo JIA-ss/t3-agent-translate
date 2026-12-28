@@ -1,3 +1,4 @@
+import { redact } from './protect.mjs';
 import { randomUUID } from 'node:crypto';
 import { LocalReply } from './framing.mjs';
 
@@ -42,7 +43,7 @@ export async function suggest(history, threadId, request, signal) {
     const rows = [];
     let left = 4000;
     for (const { role, source } of tx.state.pairs.slice(-6).reverse()) {
-      const text = source.replace(/⟦[^⟧]*⟧/gu, '[literal]');
+      const text = redact(source);
       if (text.length > left) break;
       rows.unshift({ role, text });
       left -= text.length;

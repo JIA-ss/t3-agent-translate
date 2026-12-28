@@ -125,22 +125,22 @@
       <section class="pale" id="privacy">
         <div class="wrap">
           <div class="heading">
-            <h2>コードは隠してから翻訳</h2>
-            <p>コード、パス、リンク、キーらしき文字列は置き換え記号になり、翻訳後に元の形で戻ります。検出は万全ではないため、機密性の高い作業ではローカルの翻訳を使ってください。</p>
+            <h2>翻訳サービスに送られる内容</h2>
+            <p>会話の文章は、選んだ翻訳サービスへそのまま送られます。翻訳後、コード、パス、リンクが変わっていないかを確認します。コードブロックは送らず、キーと判別した文字列は先に隠します。すべてのキーを判別できるわけではないため、機密性の高い作業ではローカルの翻訳を使ってください。</p>
           </div>
           <div class="route">
             <ol>
               <li><b>あなたの入力</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
-              <li><b>翻訳サービスが受信</b><p lang="zh-CN">只检查 <mark>⟦53cf1bf09b_0⟧</mark>，不要修改文件。</p></li>
-              <li><b>翻訳サービスの返答</b><p lang="en" data-masked>Only inspect <mark>⟦53cf1bf09b_0⟧</mark>. Do not modify any files.</p></li>
+              <li><b>翻訳サービスが受信</b><p lang="zh-CN">只检查 <code>src/price.ts</code>，不要修改文件。</p></li>
               <li><b>エージェントが受信</b><p lang="en" data-final>Only inspect <code>src/price.ts</code>. Do not modify any files.</p></li>
             </ol>
             <div class="ledger">
               <table>
                 <thead><tr><th scope="col">内容</th><th scope="col">翻訳サービス</th><th scope="col">エージェント</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">会話の文章</th><td>原文</td><td>訳文</td></tr>
-                  <tr><th scope="row">文中のコード、パス、リンク</th><td class="kept">置き換え記号</td><td>原文</td></tr>
+                  <tr><th scope="row">会話の文章（文中のコード、パス、リンクを含む）</th><td>原文</td><td>訳文</td></tr>
+                  <tr><th scope="row">コードブロック</th><td class="kept">送信しない</td><td>そのまま</td></tr>
+                  <tr><th scope="row">判別したキー</th><td class="kept">置き換え記号</td><td>原文</td></tr>
                   <tr><th scope="row">コマンド、ツール呼び出し、承認</th><td class="kept">送信しない</td><td>そのまま</td></tr>
                   <tr><th scope="row">添付、画像、ツールの結果</th><td class="kept">送信しない</td><td>そのまま</td></tr>
                 </tbody>
@@ -176,7 +176,7 @@
       <section class="wrap faq">
         <h2>よくある質問</h2>
         <div>
-          <details open><summary>中国語以外でも会話できますか？</summary><p>まだできません。エージェントの言語は 8 種類から選べますが、利用者側は現在、簡体字中国語のみです。</p></details>
+          <details open><summary>中国語以外でも書けますか？</summary><p>書けます。どの言語で書いても、エージェントには作業言語（標準は英語）で届きます。返信の表示は現在、簡体字中国語のみです。</p></details>
           <details><summary>ログイン、権限、承認に影響しますか？</summary><p>影響しません。ログイン、モデル、課金、ツール、承認は元の CLI が担当します。プラグインは会話の文章だけを翻訳し、内容の審査や権限の判断はしません。</p></details>
           <details><summary>翻訳に失敗したら？</summary><p>質問を翻訳できないときは T3 に残るので、再試行できます。未翻訳の文章はモデルに送られません。返信を翻訳できないときは原文を表示します。作業は実行済みの可能性があるため、送り直す必要はありません。</p></details>
           <details><summary>元に戻すには？</summary><p>T3 のプロバイダー設定で、コマンドを元の CLI に戻します。以前の会話には影響しません。</p></details>

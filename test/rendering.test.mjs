@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { separateLiterals } from '../src/spacing.mjs';
-import { keysOf, protect } from '../src/protect.mjs';
+import { protect } from '../src/protect.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
 
@@ -13,7 +13,7 @@ function fixture(answer) {
   const settings = translatorSettings({ baseUrl: 'http://127.0.0.1:10000/v1', model: 'fake' }, '');
   const translate = makeTranslator({ ...settings, provider: 'claude' }, async (_, options) => {
     calls++;
-    const keys = keysOf(JSON.parse(options.body).messages.at(-1).content);
+    const keys = protect(JSON.parse(options.body).messages.at(-1).content).originals.map((e) => e.literal);
     const content = answer.replace(/@K/g, () => keys.shift());
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
