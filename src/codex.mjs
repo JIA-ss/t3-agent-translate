@@ -296,7 +296,7 @@ export function createCodex({ translate }) {
       state.buffer = state.buffer.slice(end);
       const res = await safe(chunk, p.threadId, {
         eventId: p.itemId + ':' + (state.received.length + chunk.length),
-        ...(piece && { signal: piece.signal }),
+        ...(piece && { signal: piece.signal, piece }),
       });
       if (piece?.signal.aborted) return null;
       state.received += chunk;

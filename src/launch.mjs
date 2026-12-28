@@ -99,7 +99,10 @@ export function createAdapter(provider, settings, fetchImpl) {
     cancelOutput: stream.cancel,
     // Claude finishes accepted work by itself after the end of its input.
     ...(provider === 'claude' ? { drainMs: 30000 } : {}),
-    abort: translate.abort,
+    abort() {
+      stream.cancel();
+      translate.abort();
+    },
     close() {
       stream.cancel();
       raw.close?.();

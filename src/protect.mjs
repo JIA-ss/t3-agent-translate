@@ -281,7 +281,25 @@ export function protect(text) {
     return repairLines(source, text);
   }
 
-  return { masked, prose: withoutKeys(masked), entries, hide, restore, originals, tidy };
+  // Only a leading fence is opaque regardless of later line/block counts.
+  // Stop before its closer. A following line could still change the repairs
+  // outside the fence. Keep the syntax in sync with the first literal above.
+  const plain = originals.every((entry) => entry.code);
+  function stablePrefix(answer) {
+    answer = answer.replace(/^(?:[ \t]*\r?\n)+/, '');
+    const fence = /^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}(?=[^`\n]*\n)|~{3,})[^\n]*\n/.exec(answer);
+    if (fence) {
+      for (const close of answer.matchAll(/\n[ \t>]*([`~]{3,})[ \t]*(?=\r?\n|$)/g))
+        if (close[1].startsWith(fence[1])) return answer.slice(0, close.index + 1);
+      return answer.slice(0, answer.lastIndexOf('\n') + 1);
+    }
+    // No line opener, markup, literal substitution or trailing whitespace.
+    // None of the display edits can then reach into this initial run.
+    if (!plain) return '';
+    return /^[\p{L}][\p{L}\p{N} ，。！？：；、,.!?]*/u.exec(answer)?.[0].trimEnd() ?? '';
+  }
+
+  return { masked, prose: withoutKeys(masked), entries, hide, restore, originals, tidy, stablePrefix };
 }
 
 // Versions before 0.6.1 saved code blocks and keys as placeholders. Read their

@@ -12,7 +12,6 @@ import { languages } from './config.mjs';
 
 // The service answered, but this answer cannot be used. Another request may be.
 class BadAnswer extends Error {}
-const decoder = new TextDecoder('utf-8', { fatal: true });
 // Distinguish an unavailable service from a malformed input or translation.
 // Never include request text, credentials or raw network errors in a reply.
 // `reason` names a fault that only the user can remove.
@@ -26,7 +25,7 @@ const accountFaults = { 401: 'access', 402: 'balance', 403: 'access' };
 
 export const failureText = '【译文暂不可用，请稍后重试】';
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function readReply(response, observe) {
+async function readReply(response, observe, progress) {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     // These refusals apply to the request, not the translation account.
@@ -35,23 +34,47 @@ async function readReply(response, observe) {
     error.permanent = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status);
     throw error;
   }
-  const chunks = [];
-  let total = 0;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let total = 0, buffer = '', content = '', finish, json;
   for await (const part of response.body) {
     total += part.byteLength;
     if (total > 512 * 1024) throw new Error('response too large');
-    chunks.push(part);
+    const chunk = decoder.decode(part, { stream: true });
+    buffer += chunk;
+    // Some compatible servers return JSON even for a streaming request.
+    if (json === undefined && chunk.trimStart()) json = chunk.trimStart()[0] === '{';
+    if (json || !chunk.includes('\n')) continue;
+    const events = buffer.split(/\r?\n\r?\n/);
+    buffer = events.pop();
+    for (const event of events) {
+      const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart()).join('\n');
+      if (!data) continue;
+      if (data.trim() === '[DONE]') return complete(finish, content);
+      const body = JSON.parse(data);
+      if (body.usage) observe(body.usage);
+      const choice = body.choices?.[0];
+      if (choice?.finish_reason != null) finish ??= choice.finish_reason;
+      const delta = choice?.delta?.content;
+      if (typeof delta === 'string' && delta) {
+        content += delta;
+        progress?.(content);
+      }
+    }
   }
-  const body = JSON.parse(decoder.decode(Buffer.concat(chunks)));
+  buffer += decoder.decode();
+  if (!json && /^data:\s*\[DONE\]\s*$/.test(buffer)) return complete(finish, content);
+  if (!json) throw new Error('truncated stream');
+  const body = JSON.parse(buffer);
   observe(body.usage);
   const choice = body.choices?.[0];
-  if (
-    choice?.finish_reason !== 'stop' ||
-    typeof choice.message?.content !== 'string' ||
-    !choice.message.content.trim()
-  )
+  return complete(choice?.finish_reason, choice?.message?.content);
+}
+
+function complete(finish, content) {
+  if (finish !== 'stop' || typeof content !== 'string' || !content.trim())
     throw new BadAnswer('incomplete translation');
-  return choice.message.content;
+  return content;
 }
 
 export function makeTranslator(settings, fetchImpl = fetch) {
@@ -79,25 +102,26 @@ export function makeTranslator(settings, fetchImpl = fetch) {
   // the extra attempt stops, so replies are not delayed twice each time.
   let outageUntil = 0;
   const closing = new AbortController();
-  async function request(messages, options, kind = 'summary', signal) {
+  async function request(messages, options, kind = 'summary', signal, stream) {
     const chat = kind === 'input' || kind === 'output';
     for (let attempt = 0; ; attempt++) {
       try {
-        const content = await requestOnce(messages, options, kind, signal);
+        const content = await requestOnce(messages, options, kind, signal, stream);
         outageUntil = 0;
         return chat ? content : content.trim();
       } catch (error) {
-        if (!chat || error instanceof BadAnswer) throw error;
+        if (!chat || stream?.piece.shown || error instanceof BadAnswer) throw error;
         if (closing.signal.aborted || signal?.aborted) throw new TranslationUnavailable();
         if (attempt || error.permanent || Date.now() < outageUntil) {
           outageUntil = Date.now() + 20000;
           throw new TranslationUnavailable(error.reason);
         }
         await wait(300);
+        if (closing.signal.aborted || signal?.aborted) throw new TranslationUnavailable();
       }
     }
   }
-  async function requestOnce(messages, options, kind, signal) {
+  async function requestOnce(messages, options, kind, signal, stream) {
     let metering,
       ok = false;
     const start = performance.now();
@@ -115,7 +139,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
           ? timeoutMs
           : kind === 'suggestion'
             ? Math.min(timeoutMs, 5000)
-            : Math.min(60000, timeoutMs + messages.at(-1).content.length * 4)
+            : Math.min(60000, timeoutMs + messages.at(-1).content.length * 4),
+        stream?.progress
       );
       ok = true;
       return content;
@@ -125,7 +150,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
           provider: settings.provider,
           kind,
           elapsedMs: performance.now() - start,
-          ok,
+          ok: ok || signal?.aborted || closing.signal.aborted,
           usage: metering,
         });
       } catch {
@@ -133,10 +158,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       }
     }
   }
-  async function send(messages, options, observe, signal, deadline) {
+  async function send(messages, options, observe, signal, deadline, progress) {
     const body = {
       model,
-      stream: false,
+      stream: !!progress,
+      ...(progress && { stream_options: { include_usage: true } }),
       ...(deepseek ? { thinking: { type: 'disabled' } } : {}),
       messages,
       ...options,
@@ -149,28 +175,34 @@ export function makeTranslator(settings, fetchImpl = fetch) {
         body: JSON.stringify(body),
         signal: AbortSignal.any([closing.signal, AbortSignal.timeout(deadline), ...(signal ? [signal] : [])]),
       }),
-      observe
+      observe,
+      progress
     );
     if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(result)) throw new BadAnswer('unsafe translation');
     return result;
   }
-  // Store the exact exchanges, before any display repairs. With context each
-  // part extends the last answer. Independent requests can run in parallel.
-  async function translateUnits(source, lang, history, inbound, signal) {
+  // Store the exact exchanges before any display repairs. With context,
+  // reply parts extend the last answer. Input parts share the same prefix.
+  async function translateUnits(source, lang, history, inbound, signal, stream) {
     const units = splitUnits(source);
     const sent = [];
     const messages = history || [{ role: 'system', content: standalone(lang) }];
     let failure;
-    await pool(units, history ? 1 : 4, async (part, i) => {
-      if (!part.trim()) return;
+    await pool(units, inbound ? 4 : 1, async (part, i) => {
+      if (!part.trim()) {
+        if (stream) stream.previous += part;
+        return;
+      }
       signal?.throwIfAborted();
       const user = { role: 'user', content: history ? finalRequest(lang, part) : part };
       try {
-        const answer = await request([...messages, user], undefined, inbound ? 'input' : 'output', signal);
+        const answer = await request([...messages, user], undefined, inbound ? 'input' : 'output', signal, stream);
         sent[i] = [part, answer];
-        if (history) messages.push(user, { role: 'assistant', content: answer });
+        if (stream) stream.previous += answer;
+        if (history && !inbound) messages.push(user, { role: 'assistant', content: answer });
       } catch (error) {
-        if (inbound) throw error;
+        if (inbound || stream?.piece.shown) throw error;
+        if (stream) stream.progress = () => {};
         failure ??= error;
       }
     });
@@ -211,11 +243,11 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const hash = digest(dir + '\0' + text);
     const forward = 'text-v5:' + hash;
     const event = meta.eventId ? digest(String(meta.eventId)) : null;
+    const before = guard.masked.slice(0, guard.masked.length - guard.masked.trimStart().length);
     const render = (answer) => {
       if (inbound) return restore(answer);
       const masked = guard.hide(guard.masked, answer);
       const repaired = guard.tidy(guard.masked.trim(), masked);
-      const before = guard.masked.slice(0, guard.masked.length - guard.masked.trimStart().length);
       return restore(guard.restore(before + repaired + after, { display }));
     };
     // Ephemeral media bindings are misses. Records of earlier versions still
@@ -266,9 +298,30 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       return inbound || meta.user ? text : restore(guard.restore(guard.masked, { display }));
     }
     const history = live && prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
-    const { target, sent, failure } = await translateUnits(source, lang, history, inbound, meta.signal);
-    const result = render(target);
-    if (failure) throw new PartialDisplayError(result, failure.reason);
+    const piece = meta.piece?.preview && meta.piece;
+    const stream = piece && {
+      piece,
+      previous: '',
+      progress(answer) {
+        if (body !== text) return;
+        const raw = stream.previous + answer;
+        piece.preview(() => {
+          const stable = guard.stablePrefix(raw);
+          return stable && before + stable;
+        });
+      },
+    };
+    let target, sent, result;
+    try {
+      const units = await translateUnits(source, lang, history, inbound, meta.signal, stream);
+      ({ target, sent } = units);
+      result = render(target);
+      if (units.failure) throw new PartialDisplayError(result, units.failure.reason);
+    } catch (error) {
+      // There is no reliable mapping from a translated prefix to source offsets.
+      if (piece?.shown) throw new PartialDisplayError(piece.shown + '\n\n' + text, error.reason);
+      throw error;
+    }
     if (tx) {
       const record = {
         source,
@@ -470,6 +523,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     running.clear();
     history?.close();
     usage?.close();
+    usage = null;
   };
   return translate;
 }

@@ -55,7 +55,7 @@ test('stable prefix with direct literals across directions and repeated ambiguou
   assert.equal(reply.messages.at(-1).content, 'Translate into Simplified Chinese:\nReady');
   assert.doesNotMatch(JSON.stringify(calls), /thread-A/);
 });
-test('size-based batches extend one another and replay in order after restart, including code', async (t) => {
+test('input batches share history and replay in order after restart, including code', async (t) => {
   const { stateDir, file } = await storage(t);
   const a = fixture({ stateDir, maxChars: 24000 });
   await a.translate('运行', 'in', yes);
@@ -66,11 +66,9 @@ test('size-based batches extend one another and replay in order after restart, i
   a.translate.close();
   const [first, ...batches] = a.calls;
   assert.ok(batches.length > 1);
-  extendsRequest(first, 'Run', batches[0]);
+  for (const batch of batches) extendsRequest(first, 'Run', batch);
   const sent = batches.map((b) => b.messages.at(-1).content.split('\n').slice(1).join('\n'));
   assert.equal(sent.join(''), text);
-  for (let i = 1; i < batches.length; i++)
-    extendsRequest(batches[i - 1], sent[i - 1].replaceAll('检查', 'Check'), batches[i]);
   const b = fixture({ stateDir, maxChars: 24000 });
   await b.translate('Ready', 'out', yes);
   await b.translate('运行', 'in', yes);
@@ -684,4 +682,38 @@ test('streamed batches and subsequent requests share the same raw answers', asyn
   extendsRequest(a.calls[0], answer, a.calls[1]);
   extendsRequest(a.calls[1], '第二段。', a.calls[2]);
   a.translate.close();
+});
+
+test('long input runs four requests at most, then commits raw exchanges in source order', async (t) => {
+  const parts = Array.from({ length: 7 }, (_, i) => '检查' + i + '甲'.repeat(4997));
+  const gates = parts.map(() => Promise.withResolvers());
+  let busy = 0, peak = 0;
+  const a = fixture({ maxChars: 90000 }, async ({ last, basic }) => {
+    const i = parts.indexOf(last.split('\n')[1]);
+    if (i < 0) return basic;
+    peak = Math.max(peak, ++busy);
+    await gates[i].promise;
+    busy--;
+    return ' ' + i + '\n';
+  });
+  t.after(a.translate.close);
+  await a.translate('Ready', 'out', yes);
+  const pending = a.translate(parts.join(''), 'in', yes);
+  await new Promise(setImmediate);
+  assert.equal(peak, 4);
+  for (const i of [3, 4, 5, 6, 2, 1, 0]) {
+    gates[i].resolve();
+    await new Promise(setImmediate);
+  }
+  assert.equal(await pending, parts.map((_, i) => ' ' + i + '\n').join(''));
+  assert.equal(peak, 4);
+  for (const call of a.calls.slice(1)) {
+    assert.equal(call.stream, false);
+    extendsRequest(a.calls[0], '就绪', call);
+  }
+  await a.translate('Next', 'out', yes);
+  assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [
+    ...exchange('Ready', '就绪', 'Simplified Chinese'),
+    ...parts.flatMap((part, i) => exchange(part, ' ' + i + '\n')),
+  ]);
 });

@@ -124,9 +124,9 @@ export class JsonLines extends Transform {
     }
     this.busy = false;
   }
-  emitExtra = async (message) => {
+  emitExtra = async (message, signal) => {
     if (this.readableLength >= this.readableHighWaterMark) await this.waitForRead();
-    if (!this.destroyed && !this.aborted) this.emitResult(message);
+    if (!this.destroyed && !this.aborted && !signal?.aborted) this.emitResult(message);
   };
   emitResult(after, before, raw) {
     if (after instanceof LocalReply) {

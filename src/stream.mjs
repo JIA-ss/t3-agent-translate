@@ -123,37 +123,51 @@ function delta(provider, msg, adapter) {
 
 // Only adjacent deltas for the same item can overlap a translation. The
 // worker takes the whole ready prefix each time it becomes free. Pacing the
-// last checked answer can overlap the next request, never another emission.
+// last answer can overlap the next request, never another emission.
 export function streamOutput(provider, adapter) {
   let active, estimate;
   const suspended = new Map();
 
-  async function release(s, part, output) {
+  // Only one writer may be waiting on downstream backpressure. While busy,
+  // coalesce incoming tokens by taking the latest prefix at the next step.
+  function pace(s, promise) {
+    s.pacing = Promise.resolve(promise).catch((error) => { s.error = error; }).finally(() => { s.pacing = null; });
+  }
+
+  async function release(s, part, output, piece) {
     const rows = output instanceof Batch ? output.messages : [output];
     const last = rows.at(-1);
     const shown = last && delta(provider, last, adapter)?.text;
-    if (!shown || /`{3}|~{3}/.test(shown) || s.final || shown.length < 8) {
-      if (output && !s.signal.aborted) await s.emit(output);
+    if (!shown) {
+      if (output && !s.signal.aborted) await s.emit(output, s.signal);
       return;
     }
-    const units = shown.match(spans);
-    const steps = Math.min(units.length, Math.max(2, Math.round((estimate ?? 850) / 50)));
+    const sent = piece.shown ? (piece.lead ?? '') + piece.shown : '';
+    const rest = shown.slice(sent.length);
+    if (!rest) return;
+    const code = /`{3}|~{3}/.test(shown);
+    const units = code ? rest.split(/(?<=\n)/) : rest.match(spans);
+    let steps = Math.min(units.length, Math.max(2, Math.round((estimate ?? 850) / 50)));
     let from = 0;
-    for (let i = 1; from < units.length && !s.signal.aborted; i++) {
-      let to = s.final ? units.length : Math.ceil(units.length * i / steps);
-      if (!from) while (to < units.length && !/[\p{L}\p{N}]/u.test(units[to - 1])) to++;
-      if (to <= from) continue;
-      const frame = part.frame(units.slice(from, to).join(''));
-      await s.emit(!from && rows.length > 1 ? new Batch([...rows.slice(0, -1), frame]) : frame);
-      from = to;
-      if (from < units.length && !s.final && !s.signal.aborted) {
+    while (from < units.length && !s.signal.aborted) {
+      const delay = s.next - performance.now();
+      if (delay > 0 && !s.drain) {
         const tick = Promise.withResolvers();
         s.wake = tick.resolve;
-        const timer = setTimeout(s.wake, 50);
+        const timer = setTimeout(s.wake, delay);
         await tick.promise;
         clearTimeout(timer);
         s.wake = null;
+        if (s.signal.aborted) break;
       }
+      if (s.final) steps = Math.min(steps, 7, Math.max(2, Math.ceil(units.length / 3)));
+      if (s.drain || (!code && rest.length < 8 && !s.final)) steps = 1;
+      let to = from + Math.ceil((units.length - from) / steps--);
+      if (!from && !code) while (to < units.length && !/[\p{L}\p{N}]/u.test(units[to - 1])) to++;
+      const frame = part.frame(units.slice(from, to).join(''));
+      s.next = performance.now() + 50;
+      await s.emit(!from && rows.length > 1 ? new Batch([...rows.slice(0, -1), frame]) : frame, s.signal);
+      from = to;
     }
   }
 
@@ -168,8 +182,36 @@ export function streamOutput(provider, adapter) {
       const start = performance.now();
       const request = new AbortController();
       piece.signal = AbortSignal.any([s.signal, request.signal]);
-      s.pending = { start, request };
-      const out = await adapter.output(part.frame(text), piece);
+      s.pending = { start, request, piece };
+      let timer, latest;
+      piece.preview = (read) => {
+        if (piece.signal.aborted) return;
+        // Flush a burst even if the next network packet takes a long time.
+        // Never leave a preview scheduled across a retry of an unseen piece.
+        const delay = s.next - performance.now();
+        if (delay > 0 && piece.shown) {
+          latest = read;
+          timer ??= setTimeout(() => {
+            timer = null;
+            piece.preview(latest);
+          }, delay);
+          return;
+        }
+        if (s.pacing || delay > 0) return;
+        const prefix = read();
+        const from = piece.shown?.length ?? 0;
+        if (prefix.length <= from) return;
+        const delta = (from ? '' : piece.lead ?? '') + prefix.slice(from);
+        piece.shown = prefix;
+        s.next = performance.now() + 50;
+        pace(s, s.emit(part.frame(delta), s.signal));
+      };
+      let out;
+      try {
+        out = await adapter.output(part.frame(text), piece);
+      } finally {
+        clearTimeout(timer);
+      }
       s.pending = null;
       if (s.signal.aborted) break;
       if (request.signal.aborted && !out) {
@@ -181,8 +223,13 @@ export function streamOutput(provider, adapter) {
         const elapsed = performance.now() - start;
         estimate = Math.min(3000, Math.max(100, (estimate ?? elapsed) * 0.2 + elapsed * 0.8));
       }
+      if (s.final && s.pacing) {
+        s.drain = true;
+        s.wake?.();
+      }
       await s.pacing;
-      s.pacing = release(s, part, out).catch((error) => { s.error = error; });
+      s.drain = false;
+      pace(s, release(s, part, out, piece));
     }
     s.running = null;
   }
@@ -237,14 +284,15 @@ export function streamOutput(provider, adapter) {
         (next?.type === 'result' || ['message_start', 'message_stop'].includes(next?.event?.type)))
       s.buffer = '';
     s.final = true;
-    // If the last token races a slow request, batch the still-unchecked
+    // If the last token races a slow request, batch the still-unseen
     // text with the tail. Await cancellation before making the final call.
-    if (terminal && s.pending && s.buffer.trim()) {
+    if (terminal && s.pending && !s.pending.piece.shown && s.buffer.trim()) {
       const elapsed = performance.now() - s.pending.start;
       if (estimate ? estimate - elapsed > 200 : provider === 'claude' && elapsed > 250)
         s.pending.request.abort();
     }
-    s.wake?.();
+    if (next && !terminal) s.drain = true;
+    if (s.drain) s.wake?.();
     start(s);
     await s.running;
     await s.pacing;
@@ -274,7 +322,7 @@ export function streamOutput(provider, adapter) {
     if (!active) {
       const controller = new AbortController();
       const buffer = adapter.takeInitial?.(msg) ?? '';
-      active = { key, buffer, controller, signal: controller.signal, emit };
+      active = { key, buffer, controller, signal: controller.signal, emit, next: 0 };
     }
     const s = active;
     s.part = part;

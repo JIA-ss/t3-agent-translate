@@ -219,7 +219,7 @@ export function createClaude({
     if (!text.trim()) return { text, ok: true };
     try {
       const meta = eventId ? { sessionId, eventId } : { sessionId };
-      if (piece) meta.signal = piece.signal;
+      if (piece) Object.assign(meta, { signal: piece.signal, piece });
       const result = await translate(text, 'out', meta);
       if (typeof result !== 'string' || !result.trim() || result === failureText) {
         return { text, ok: false };

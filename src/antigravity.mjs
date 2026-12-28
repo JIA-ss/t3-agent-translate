@@ -422,7 +422,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     const startEpoch = msgState.epoch;
     const options = replay ? { sessionId, replay: true } : { sessionId };
 
-    if (piece) options.signal = piece.signal;
+    if (piece) Object.assign(options, { signal: piece.signal, piece });
     if (!useCache) {
       try {
         const result = await translate(core, 'out', options);
@@ -477,6 +477,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     let shown = rawText;
     if (rawText.trim()) {
       const { lead, core, trail } = splitWhitespace(rawText);
+      if (piece) piece.lead = lead;
       const res = await translateCoreOutCached(msgState, core, sessionId, replay, piece);
       if (piece?.signal.aborted) return rawText;
       if (!res.ok && msgState.epoch === startEpoch) msgState.streamCanReplayMerged = false;

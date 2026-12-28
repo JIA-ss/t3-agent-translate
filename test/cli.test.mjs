@@ -54,9 +54,12 @@ async function reply(api, provider) {
     return result.result;
   }
   if (provider === 'antigravity') {
-    const msg = await api.receive((m) => m.method === 'session/update');
-    await api.receive((m) => m.id === 9);
-    return msg.params.update.content.text;
+    let text = '';
+    await api.receive((m) => {
+      if (m.method === 'session/update') text += m.params.update.content.text;
+      return m.id === 9;
+    });
+    return text;
   }
   const msg = await api.receive((m) => m.method === 'item/completed');
   await api.receive((m) => m.method === 'turn/completed');
