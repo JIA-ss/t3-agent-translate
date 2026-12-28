@@ -676,7 +676,7 @@ test('streamed batches and subsequent requests share the same raw answers', asyn
   const answer = '  合并的第一段。\n\n';
   const a = fixture({}, ({ last }) => last.endsWith('25') ? '第二段。' : answer);
   const source = 'Check /tmp/file.js '.repeat(260) + '\n\n' + 'Next '.repeat(40) + '25';
-  assert.equal(await a.translate(source, 'out', { ...yes, signal: new AbortController().signal }), '合并的第一段。\n\n第二段。');
+  assert.equal(await a.translate(source, 'out', { ...yes, signal: new AbortController().signal }), '合并的第一段。 \n\n第二段。');
   await a.translate('Final answer', 'out', yes);
   assert.equal(a.calls.length, 3);
   extendsRequest(a.calls[0], answer, a.calls[1]);

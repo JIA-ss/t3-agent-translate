@@ -188,17 +188,26 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     const sent = [];
     const messages = history || [{ role: 'system', content: standalone(lang) }];
     let failure;
+    // A translator drops the whitespace around a part. Where this wrapper cut
+    // the text, that whitespace separates two lines or indents the next one.
+    const joined = (i, answer, whole = true) => {
+      const lead = i && /^\s+/.exec(units[i])?.[0];
+      const trail = whole && i < units.length - 1 && /\s+$/.exec(units[i])?.[0];
+      if (lead) answer = lead + answer.trimStart();
+      return trail ? answer.trimEnd() + trail : answer;
+    };
     await pool(units, inbound ? 4 : 1, async (part, i) => {
       if (!part.trim()) {
         if (stream) stream.previous += part;
         return;
       }
       signal?.throwIfAborted();
+      if (stream) stream.joined = (answer) => joined(i, answer, false);
       const user = { role: 'user', content: history ? finalRequest(lang, part) : part };
       try {
         const answer = await request([...messages, user], undefined, inbound ? 'input' : 'output', signal, stream);
         sent[i] = [part, answer];
-        if (stream) stream.previous += answer;
+        if (stream) stream.previous += joined(i, answer);
         if (history && !inbound) messages.push(user, { role: 'assistant', content: answer });
       } catch (error) {
         if (inbound || stream?.piece.shown) throw error;
@@ -208,7 +217,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
     });
     signal?.throwIfAborted();
     if (failure && !sent.length) throw failure;
-    const target = units.map((part, i) => sent[i]?.[1] ?? part).join('');
+    const target = units.map((part, i) => (sent[i] ? joined(i, sent[i][1]) : part)).join('');
     return { target, sent: sent.filter(Boolean), failure };
   }
 
@@ -304,7 +313,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       previous: '',
       progress(answer) {
         if (body !== text) return;
-        const raw = stream.previous + answer;
+        const raw = stream.previous + stream.joined(answer);
         piece.preview(() => {
           const stable = guard.stablePrefix(raw);
           return stable && before + stable;

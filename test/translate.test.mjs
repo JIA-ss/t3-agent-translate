@@ -737,3 +737,19 @@ test('a leading indented code block joins the translation request', async () => 
   assert.equal(await t('    private_command\n\nDone', 'out'), '    private_command\n\n已完成');
   assert.deepEqual(calls, ['    private_command\n\nDone']);
 });
+
+test('the parts of a long message keep the line break and indentation between them', async () => {
+  const line = '  检查模块的配置是否正确。';
+  const text = Array.from({ length: 900 }, () => line).join('\n');
+  let requests = 0;
+  const translate = makeTranslator(translatorSettings({ baseUrl: 'http://localhost:10000/v1', model: 'fake' }, ''), async (url, { body }) => {
+    requests++;
+    const source = JSON.parse(body).messages.at(-1).content;
+    const content = source.replaceAll('检查模块的配置是否正确。', 'Check the module.').trim();
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+  });
+  const lines = (await translate(text, 'in')).split('\n');
+  assert.ok(requests > 1);
+  assert.equal(lines.length, 900);
+  assert.ok(lines.slice(1).every((value) => value === '  Check the module.'));
+});
