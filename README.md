@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.6.0">v0.6.0</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.6.1">v0.6.1</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## Chat in your language
