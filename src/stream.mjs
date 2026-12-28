@@ -46,13 +46,16 @@ export function nextPiece(state, final = false) {
   const text = state.buffer;
   if (!text) return;
   if (final) return { end: text.length };
-  let end = 0, start = 0, indent, block = false, open;
+  let end = 0, start = 0, indent, block = false, open, opened;
   for (;;) {
     const newline = text.indexOf('\n', start);
     const line = text.slice(start, newline < 0 ? undefined : newline).replace(/\r$/, '');
     const fence = fenceLine.exec(line);
     if (open || (fence && (fence[1][0] === '~' || !fence[2].includes('`')))) {
-      if (!open) open = fence[1];
+      if (!open) {
+        open = fence[1];
+        opened = start;
+      }
       else if (newline >= 0 && fence?.[1].startsWith(open) && !fence[2].trim()) {
         open = null;
         end = newline + 1;
@@ -78,10 +81,9 @@ export function nextPiece(state, final = false) {
     } else if (heading.test(line) && indent === undefined) end = newline + 1;
     start = newline + 1;
   }
-  // Wait for the closing line before releasing the fence and adjacent prose.
-  if (open) return;
-  // Keep a short trailing sentence together with the just-closed block.
-  if (open === null && end < text.length && text.length - end < 160) return;
+  // Wait for the closing line of a fence, but never hold finished prose
+  // before it: a long block can take many seconds to arrive.
+  if (open) return text.slice(0, opened).trim() ? { end: opened } : undefined;
 
   if (!block && text.length - end >= 160) {
     const cut = sentenceEnd(text.slice(end));
@@ -156,7 +158,7 @@ export function streamOutput(provider, adapter) {
   }
 
   async function work(s) {
-    while (!s.signal.aborted && (!s.open || s.final)) {
+    while (!s.signal.aborted) {
       const piece = nextPiece(s, s.final);
       if (!piece) break;
       const part = s.part;
@@ -281,8 +283,10 @@ export function streamOutput(provider, adapter) {
     // deltas and must survive both size-based drains and intervening tools.
     if (part.text.includes('\n')) {
       const end = s.buffer.lastIndexOf('\n') + 1;
+      const before = s.open;
       s.open = openFence(s.buffer.slice(s.scanned ?? 0, end), s.open);
       s.scanned = end;
+      if (s.open && !before && emit && !s.running) start(s);
     }
     if (s.open) return join(null);
     if (!emit) return join(s.buffer.length > 32000 || s.buffer.endsWith('\n\n') ? await finish() : null);

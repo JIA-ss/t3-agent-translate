@@ -284,6 +284,35 @@ export function protect(text) {
   return { masked, prose: withoutKeys(masked), entries, hide, restore, originals, tidy };
 }
 
+// Versions before 0.6.1 saved code blocks and keys as placeholders. Read their
+// values from the text they stood in and put them into the saved translation.
+export function rebind(from, to, text) {
+  const keys = keysOf(from);
+  if (!keys.length) return /[⟦⟧]/.test(to) && !/[⟦⟧]/.test(from) ? undefined : to;
+  const parts = from.split(marker);
+  const values = new Map();
+  if (!text.startsWith(parts[0])) return;
+  let at = parts[0].length;
+  for (const [i, key] of keys.entries()) {
+    const next = parts[i + 1];
+    const end = i === keys.length - 1 ? text.length - next.length : text.indexOf(next, at);
+    if (end < at || !text.startsWith(next, end)) return;
+    values.set(key, text.slice(at, end));
+    at = end + next.length;
+  }
+  if (keysOf(to).some((key) => !values.has(key))) return;
+  return to.replace(marker, (key) => values.get(key));
+}
+export function earlierDisplay(saved, originals) {
+  try {
+    const parts = JSON.parse(saved).map((part) => (typeof part === 'number' ? originals[part].literal : part));
+    const value = parts.join('');
+    return /⟦[a-f0-9]{10}_\d+⟧/.test(value) ? undefined : value;
+  } catch {
+    // Ignore corrupt or incompatible local entries.
+  }
+}
+
 // Suggestions and summaries need the prose alone, even for plain records.
 export const redact = (value) => protect(value).masked.replace(marker, '[literal]');
 

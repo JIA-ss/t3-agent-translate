@@ -268,7 +268,7 @@ test('follow defaults depend on the exact origin and respect explicit limits', (
   assert.equal(limit(deepseek, { compaction: 'local' }), 12000);
 });
 
-test('v0.4.5 history without sent accepts a replay miss, append and reopen', async (t) => {
+test('v0.4.5 history without sent is replayed, extended and reopened', async (t) => {
   const { stateDir, db, file } = await storage(t);
   await writeFile(file, '', { mode: 0o600 });
   const legacy = db();
@@ -287,15 +287,15 @@ test('v0.4.5 history without sent accepts a replay miss, append and reopen', asy
   assert.equal(await a.translate('Ready', 'out', { ...yes, replay: true, eventId: 'old' }), '就绪');
   await a.translate('运行', 'in', yes);
   a.translate.close();
-  assert.equal(a.calls.length, 2);
-  assert.deepEqual(a.calls[1].messages.slice(1, -1), [
+  assert.equal(a.calls.length, 1);
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), [
     ...exchange('检查', 'Check'),
     ...exchange('Ready', '就绪', 'Simplified Chinese'),
   ]);
   const b = fixture({ stateDir });
   await b.translate('检查', 'in', yes);
   b.translate.close();
-  extendsRequest(a.calls[1], 'Run', b.calls[0]);
+  extendsRequest(a.calls[0], 'Run', b.calls[0]);
 });
 
 test('rejects invalid history options', () => {
@@ -559,7 +559,7 @@ test('repeated revision conflicts fall back to memory and retry on the next writ
   assert.deepEqual(sources((await read(store.open())).pairs), ['original', 'held', 'after']);
 });
 
-test('v0.4.9 keyed records miss in both directions and keep their exact historical prefix', async (t) => {
+test('v0.4.9 plain reverse records replay and keep their exact historical prefix', async (t) => {
   const { stateDir } = await storage(t);
   const settings = translatorSettings({ baseUrl: 'http://localhost:10000/v1', model: 'fake', context: { stateDir } }, '');
   const open = () => createHistory({ ...settings, provider: 'codex' });
@@ -580,11 +580,11 @@ test('v0.4.9 keyed records miss in both directions and keep their exact historic
   const meta = { ...yes, replay: true };
   assert.equal(await translate('检查 `a` 和 `b`', 'in', meta), 'Check `a` 和 `b`');
   assert.equal(await translate('Check `b` then `a`', 'out', meta), '检查 `a` 和 `b`');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   await translate('检查 `new`', 'in', yes);
   await translate('Ready', 'out', yes);
-  assert.deepEqual(calls[2].messages.slice(1, -1), exchange(old.source, old.target));
-  extendsRequest(calls[2], 'Check `new`', calls[3]);
+  assert.deepEqual(calls[1].messages.slice(1, -1), exchange(old.source, old.target));
+  extendsRequest(calls[1], 'Check `new`', calls[2]);
   translate.close();
   const stored = open();
   await stored.use(yes.sessionId, ({ state }) => {
@@ -645,7 +645,7 @@ test('raw answers extend the prefix across formatting, batch mismatch and change
   b.translate.close();
 });
 
-test('old plain and whole-display entries miss cleanly without exposing their placeholders', async (t) => {
+test('v0.6.0 entries replay with their code blocks and never show a placeholder', async (t) => {
   const { stateDir } = await storage(t);
   const settings = translatorSettings({ baseUrl: 'http://localhost:10000/v1', model: 'fake', context: { stateDir } }, '');
   const old = createHistory({ ...settings, provider: 'codex' });
@@ -668,8 +668,8 @@ test('old plain and whole-display entries miss cleanly without exposing their pl
   const a = fixture({ stateDir }, ({ last }) => last === text ? display : '新版译文。');
   assert.equal(await a.translate(text, 'out', { ...yes, replay: true }), display);
   assert.equal(await a.translate('See /tmp/new.js', 'out', yes), '新版译文。');
-  assert.equal(a.calls.length, 2);
-  assert.deepEqual(a.calls[1].messages.slice(1, -1), exchange(...sent, 'Simplified Chinese'));
+  assert.equal(a.calls.length, 1);
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), exchange(...sent, 'Simplified Chinese'));
   a.translate.close();
 });
 

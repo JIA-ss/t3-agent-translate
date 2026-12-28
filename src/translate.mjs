@@ -2,7 +2,7 @@ import { suggest } from './suggestions.mjs';
 import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
-import { protect, separateMedia, media, PartialDisplayError } from './protect.mjs';
+import { protect, separateMedia, media, rebind, earlierDisplay, PartialDisplayError } from './protect.mjs';
 import { commandPrefix, splitEnvelope } from './envelope.mjs';
 import { translateSection } from './delegated.mjs';
 import { splitCitations } from './citations.mjs';
@@ -218,19 +218,34 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       const before = guard.masked.slice(0, guard.masked.length - guard.masked.trimStart().length);
       return restore(guard.restore(before + repaired + after, { display }));
     };
-    // Old records used positional bindings. Only replay the new format and
-    // treat ephemeral media bindings as misses.
+    // Ephemeral media bindings are misses. Records of earlier versions still
+    // apply, so reopening an older chat does not translate it again.
+    const old = digest(dir + '\0' + text.trim());
+    const legacy = (hash) => hash === old || hash === 'plain-v4:' + old;
     if (tx && body === text && (meta.replay || event)) {
       const whole = !inbound && !meta.plain && tx.state.archive.findLast(
         (p) => p.hash === 'display-v2:' + hash && (event ? p.event === event : meta.replay)
       );
       if (whole) return whole.target;
-      const exact = (p) => p.hash === forward || p.reverse === forward;
+      const former = !inbound && !meta.plain && tx.state.archive.findLast(
+        (p) => p.hash === 'display-v1:' + old && (event ? p.event === event : meta.replay)
+      );
+      const shown = former && earlierDisplay(former.target, guard.originals);
+      if (shown) return text.replace(text.trim(), () => shown);
+      const forwards = (p) => p.hash === forward || legacy(p.hash);
+      const reverses = (p) => p.reverse === forward || legacy(p.reverse);
+      const exact = (p) => forwards(p) || reverses(p);
       const pairs = tx.state.archive.concat(tx.state.pairs);
       const match =
         pairs.findLast((p) => event && p.event === event && exact(p)) ??
-        (meta.replay ? pairs.findLast((p) => (!event && exact(p)) || p.reverse === forward) : undefined);
-      if (match) return match.reverse === forward ? match.source : render(match.target);
+        (meta.replay ? pairs.findLast((p) => (!event && exact(p)) || reverses(p)) : undefined);
+      if (match) {
+        const back = reverses(match);
+        const [from, to] = back ? [match.target, match.source] : [match.source, match.target];
+        const current = back ? match.reverse === forward : match.hash === forward;
+        const value = current ? to : rebind(from, to, text.trim());
+        if (value !== undefined) return back ? value : render(value);
+      }
     }
     const live = tx && !meta.replay;
     // A code block can be the entire message. Standalone inline literals

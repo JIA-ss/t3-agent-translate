@@ -169,7 +169,7 @@ for (const [name, f] of Object.entries(providers)) {
     const source = 'First.\n\n' + code + tail;
     await x.end(source);
     assert.equal(x.shown(), render(source));
-    assert.deepEqual(x.calls.map((c) => c.source), ['First.', code + tail]);
+    assert.deepEqual(x.calls.map((c) => c.source), ['First.', code + '   ~~~~', 'Last.']);
     assert.ok(x.frames.some((msg) => f.read(msg)?.includes(code + '   ~~~~')));
     x.close();
     assert.match((await readFile(join(dir, 'translation-history.sqlite'))).toString(), /sk-fake-stream-example-only/);
@@ -205,7 +205,7 @@ test('a slow reader gets thousands of deltas through EOF, including an open fenc
   await done;
   assert.equal(x.shown(), '```js\n' + ('a'.repeat(16) + '\n').repeat(5000) + '```\n最后一段。');
   const source = '```js\n' + ('a'.repeat(16) + '\n').repeat(5000) + '```\nLast.';
-  assert.equal(x.calls.map((c) => c.source).join(''), source);
+  assert.equal(x.calls.slice(0, -1).map((c) => c.source).join('') + '\n' + x.calls.at(-1).source, source);
   assert.equal(x.frames.filter((m) => providers.antigravity.read(m)?.includes('```')).length, 1);
 });
 
@@ -221,7 +221,18 @@ test('Claude keeps a bare opening fence on a start frame across a tool barrier',
   x.send('second line\n````\nLast.');
   await x.end(code + 'Last.');
   assert.equal(x.shown(), code + '最后一段。');
-  assert.deepEqual(x.calls.map((c) => c.source), [code + 'Last.']);
+  assert.deepEqual(x.calls.map((c) => c.source), [code.trimEnd(), 'Last.']);
+});
+
+test('prose before a fence is shown while the code is still arriving', async (t) => {
+  const x = fixture(t, 'codex');
+  x.start();
+  x.send('First.\n```js\nconst a = 1;\n');
+  await tick();
+  assert.equal(x.shown(), '第一段。\n');
+  x.send('```\nLast.');
+  await x.end('First.\n```js\nconst a = 1;\n```\nLast.');
+  assert.equal(x.shown(), '第一段。\n```js\nconst a = 1;\n```\n最后一段。');
 });
 
 test('an oversized stream keeps its shown prefix and renders the full snapshot once', async (t) => {
