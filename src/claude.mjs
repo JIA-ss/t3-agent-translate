@@ -4,7 +4,8 @@ import { paragraphEnd } from './chunks.mjs';
 import { delegatedPrefix, deliverCompletions, translatePrompt } from './delegated.mjs';
 import { Batch, LocalReply } from './framing.mjs';
 import { PartialDisplayError } from './protect.mjs';
-import { displayQuestions } from './questions.mjs';
+import { displaySentMessage, failedTool, t3Servers } from './sent-message.mjs';
+import { displayFields, displayQuestions } from './questions.mjs';
 import { offerable } from './suggestions.mjs';
 
 const DEFAULT_FAILURE_TEXT = '[Translation failed]';
@@ -93,7 +94,7 @@ function boundedAdd(set, value, limit = 512) {
  * Creates a bidirectional message adapter for Claude Code CLI Agent SDK
  * stream-json traffic. Translates user text on its way to the model, and on
  * its way to the user: replies, progress updates, subagent reports, questions,
- * plans, notices and successful results. Tool traffic and errors stay as is.
+ * plans, notices and successful results. Other tool traffic and errors stay as is.
  */
 export function createClaude({
   translate,
@@ -128,6 +129,7 @@ export function createClaude({
   let held;
   const questions = new Map();
   const agentCalls = new Set();
+  const displayCalls = new Map();
   const agentTasks = new Map();
   const reports = new Map();
   let lastBlock = null;
@@ -277,20 +279,86 @@ export function createClaude({
     return blocks;
   }
 
-  // T3 shows the result of a subagent call as that agent's final answer.
+  async function displayTool(block, msg, sessionId) {
+    const { name, input, id } = block;
+    const main = hasParentToolUse(msg) ? initSessionId ?? readSessionId(msg) : sessionId;
+    const server = /^mcp__(.+)__send_to_user$/.exec(name)?.[1];
+    const call = { name, sessionId: main };
+    if (t3Servers.has(server)) {
+      call.name = 'send_to_user';
+      const parent = readSessionId(msg) ?? initSessionId;
+      if (hasParentToolUse(msg)) call.sessionId = parent && parent + '/' + msg.parent_tool_use_id;
+    } else if (name === 'SendUserMessage' && !hasParentToolUse(msg) && typeof input?.message === 'string') {
+      call.message = await display(input.message, sessionId);
+      block.input = { ...input, message: call.message };
+    } else if (name === 'TodoWrite' && Array.isArray(input?.todos)) {
+      await displayFields(translate, input.todos.map((todo) => [todo, 'content']), main);
+      return;
+    } else if (name === 'TaskCreate' || name === 'TaskUpdate') {
+      await displayFields(translate, [[input, 'subject']], main);
+    } else if (name !== 'TaskList') return;
+    if (id) cacheDisplay(displayCalls, id, call);
+  }
+
+  // Claude shares the task store with its children. T3 parses the English
+  // prefix of a text-only creation result and compares subjects verbatim.
+  async function displayTasks(block, structured, call) {
+    const subjects = new Map();
+    const edits = [];
+    function add(owner, key, prefix = '') {
+      const value = owner?.[key];
+      if (typeof value !== 'string') return;
+      const subject = value.slice(prefix.length);
+      if (!subjects.has(subject)) subjects.set(subject, { text: subject });
+      edits.push(() => { owner[key] = prefix + subjects.get(subject).text; });
+    }
+    add(structured?.task, 'subject');
+    if (Array.isArray(structured?.tasks)) for (const task of structured.tasks) add(task, 'subject');
+    const echo = { value: structured };
+    if (call.name === 'TaskCreate') {
+      const created = (owner, key) => {
+        const text = owner[key];
+        const prefix = typeof text === 'string' && /^Task #\S+ created successfully: (?=.)/s.exec(text)?.[0];
+        if (prefix) add(owner, key, prefix);
+      };
+      created(block, 'content');
+      if (Array.isArray(block.content))
+        for (const part of block.content) if (part?.type === 'text') created(part, 'text');
+      created(echo, 'value');
+    }
+    await displayFields(translate, [...subjects.values()].map((slot) => [slot, 'text']), call.sessionId);
+    for (const edit of edits) edit();
+    return echo.value;
+  }
+
   async function handleToolResult(msg) {
     const content = msg.message?.content;
     if (!Array.isArray(content)) return msg;
-    const found = content.filter(
-      (block) => block?.type === 'tool_result' && agentCalls.has(block.tool_use_id) && block.is_error !== true
-    );
-    if (!found.length) return msg;
-    for (const block of found) block.content = await displayReports(block.content);
-    const structured = msg.tool_use_result;
-    if (found.length === 1 && isPlainObject(structured)) {
-      structured.content = await displayReports(structured.content);
-      if (structured.content === undefined) delete structured.content;
-      if (typeof structured.result === 'string') structured.result = await displayReport(structured.result);
+    const results = content.filter((block) => block?.type === 'tool_result');
+    const reports = results.filter((block) => agentCalls.has(block.tool_use_id) && !failedTool(block));
+    for (const block of results) {
+      // Keep the SDK's separate report echo even beside unrelated tool results.
+      const single = results.length === 1 || (reports.length === 1 && reports[0] === block);
+      const structured = single ? msg.tool_use_result : undefined;
+      if (failedTool(block)) continue;
+      // The report of a subagent that failed or was stopped is still prose.
+      const call = failedTool(structured) ? undefined : displayCalls.get(block.tool_use_id);
+      if (call?.name === 'send_to_user') {
+        const copies = await displaySentMessage([block.content, structured], (text) => display(text, call.sessionId));
+        if (copies[0] !== block.content) block.content = copies[0];
+        if (copies[1] !== structured) msg.tool_use_result = copies[1];
+      } else if (call?.name === 'SendUserMessage') {
+        if (typeof structured?.message === 'string') structured.message = call.message;
+      } else if (call) {
+        const shown = await displayTasks(block, structured, call);
+        if (shown !== structured) msg.tool_use_result = shown;
+      } else if (agentCalls.has(block.tool_use_id)) {
+        block.content = await displayReports(block.content);
+        if (isPlainObject(structured)) {
+          if (structured.content !== undefined) structured.content = await displayReports(structured.content);
+          if (typeof structured.result === 'string') structured.result = await displayReport(structured.result);
+        }
+      }
     }
     return msg;
   }
@@ -525,6 +593,7 @@ export function createClaude({
     for (const block of msg.message.content) {
       if (!isPlainObject(block)) continue;
       if (block.type === 'tool_use') {
+        await displayTool(block, msg, sessionId);
         if (['Agent', 'Task'].includes(block.name)) boundedAdd(agentCalls, block.id);
         if (block.name === 'ExitPlanMode' && typeof block.input?.plan === 'string')
           block.input = { ...block.input, plan: await display(block.input.plan, sessionId) };
@@ -829,6 +898,10 @@ export function createClaude({
         // T3 ignores a summary that only repeats the title.
         if (typeof msg.summary === 'string' && agentTasks.has(msg.task_id) && msg.summary !== agentTasks.get(msg.task_id))
           msg.summary = await displayReport(msg.summary);
+        return msg;
+      case 'notification':
+        if (msg.key === 'fast-mode-overage-rejected' && typeof msg.text === 'string')
+          msg.text = await display(msg.text);
         return msg;
       case 'informational':
       case 'model_refusal_fallback':

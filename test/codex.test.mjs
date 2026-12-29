@@ -312,3 +312,68 @@ test('Codex request IDs survive stalled batched displays and late results cannot
   assert.equal(answer.id, 'question');
   assert.match(answer.result.answers.q.answers[0], /ask for the answer again/);
 });
+
+const notice = (sentMessage, id = 'send') => {
+  const data = { sentMessage, message: "Shown to the user. Don't repeat it." };
+  return {
+    type: 'mcpToolCall', id, server: 't3-code', tool: 'send_to_user', status: 'completed',
+    arguments: { message: 'Hello' }, result: { content: [text(JSON.stringify(data))], structuredContent: data }, error: null,
+  };
+};
+const completed = (item) => ({ method: 'item/completed', params: { threadId: 't', item } });
+
+test('send_to_user reuses the same item at completion, turn end and history replay', async () => {
+  const calls = [];
+  const a = createCodex({ translate: async (s, dir, meta) => { calls.push([s, dir, meta]); return '译' + calls.length; } });
+  for (const change of [{ result: null }, { server: 'another' }, { tool: 'other' }, { error: {} }, { status: 'failed' },
+    { result: { ...notice('Hello').result, isError: true } }]) {
+    const m = completed({ ...notice('Hello'), ...change });
+    assert.equal(JSON.stringify(await a.output(structuredClone(m))), JSON.stringify(m));
+  }
+  assert.equal(calls.length, 0);
+  for (let i = 0; i < 2; i++) assert.deepEqual(await a.output(completed(notice('Hello'))), completed(notice('译1')));
+  const turn = (s) => ({ method: 'turn/completed', params: { threadId: 't', turn: { items: [notice(s)] } } });
+  assert.deepEqual(await a.output(turn('Hello')), turn('译1'));
+  await a.input({ method: 'thread/items/list', id: 'read', params: { threadId: 't' } });
+  const past = (s) => ({ id: 'read', result: { data: [notice(s)] } });
+  assert.deepEqual(await a.output(past('Hello')), past('译1'));
+  assert.deepEqual(calls, [['Hello', 'out', { sessionId: 't', replay: false, eventId: 'send' }]]);
+});
+
+test('send_to_user handles aliases and leaves all copies intact on failure or either size limit', async () => {
+  for (const server of ['t3-code', 't3_code', 't3code', 't3-code-direct', 't3_code_direct']) {
+    const calls = [];
+    const a = createCodex({ translate: async (s) => {
+      calls.push(s);
+      if (s === 'Failure') throw Error('offline');
+      return { Blank: ' ', Long: '😀'.repeat(2001), Bytes: '中'.repeat(3000), Hello: '你好' }[s];
+    } });
+    for (const source of ['Blank', 'Long', 'Failure', 'Bytes']) {
+      const item = { ...notice(source, source), server };
+      const block = item.result.content[0];
+      block.text = '  ' + (source === 'Bytes' ? JSON.stringify(block.text) : block.text);
+      const m = completed(item);
+      assert.deepEqual(await a.output(structuredClone(m)), m);
+    }
+    assert.deepEqual(await a.output(completed({ ...notice('Hello'), server })), completed({ ...notice('你好'), server }));
+    assert.deepEqual(calls, ['Blank', 'Long', 'Failure', 'Bytes', 'Hello'], server);
+  }
+});
+
+test('collabAgentToolCall keeps the streamed child report and translates only new reports', async () => {
+  const calls = [];
+  const a = createCodex({ translate: async (s, dir, meta) => {
+    calls.push([meta.sessionId, s]);
+    return '译' + calls.length;
+  } });
+  await a.output(delta('Hello\n\n'));
+  const child = await a.output(finish('Hello\n\nWorld'));
+  const report = (message, next) => completed({
+    type: 'collabAgentToolCall', id: 'wait', prompt: 'Original prompt',
+    agentsStates: { t: { status: 'completed', message }, other: { status: 'completed', message: next },
+      bad: { status: 'errored', message: 'Failure' }, lost: { status: 'notFound', message: 'Missing' } },
+  });
+  for (let i = 0; i < 2; i++)
+    assert.deepEqual(await a.output(report('Hello\n\nWorld', 'Done')), report(child.params.item.text, '译3'));
+  assert.deepEqual(calls, [['t', 'Hello\n\n'], ['t', 'World'], ['other', 'Done']]);
+});

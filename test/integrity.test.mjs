@@ -1,3 +1,4 @@
+import { requestText } from './requests.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdapter } from '../src/launch.mjs';
@@ -20,8 +21,7 @@ function fixture(provider, answer) {
   const settings = translatorSettings({ baseUrl: 'http://localhost:1/v1', model: 'fake', context: true }, '');
   const a = createAdapter(provider, { ...settings, provider }, async (_, init) => {
     const { messages } = JSON.parse(init.body);
-    const last = messages.at(-1).content;
-    const text = last.startsWith('Translate into ') ? last.slice(last.indexOf('\n') + 1) : last;
+    const text = requestText(messages.at(-1).content);
     calls.push({ text, before: messages.slice(1, -1).map((m) => m.content).join('\n') });
     const content = answer?.(text) ?? text.replace(pattern, (word) => words[word]);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });

@@ -1,10 +1,12 @@
 // Run locally with a real Codex CLI. Both HTTP endpoints are offline fixtures.
+import { toAgent } from '../src/rules.mjs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { loopback, completion, assistantEventStream } from './loopback.mjs';
 
 const command = process.env.CODEX_BIN || execFileSync('which', ['codex'], { encoding: 'utf8' }).trim();
-const questions = ['检查发票。'.repeat(16), '请复核', '继续'];
+// The first input fits alone but fills the 1024-character window with its reply.
+const questions = ['检查发票。'.repeat(31), '请复核', '继续'];
 const replies = ['The invoice test passed. '.repeat(12).trim(), 'Rechecked the invoice.', 'Done.'];
 const marker = 'MODEL_INTERNAL_COMPACT_MARKER';
 const summary = 'The translation topic is billing.';
@@ -20,9 +22,9 @@ for (const automatic of [false, true]) {
         return completion(res, summary);
       }
       calls.push(body.messages);
-      const input = last.endsWith(questions[0]) ? 'Inspect invoices. '.repeat(16).trim() : 'Inspect invoices.';
+      const input = last.endsWith(questions[0]) ? 'Inspect invoices. '.repeat(31).trim() : 'Inspect invoices.';
       const output = last.endsWith(replies[0]) ? '检查完成。'.repeat(12) : '检查完成。';
-      return completion(res, last.includes('Translate into English') ? input : output);
+      return completion(res, last.startsWith(toAgent('')) ? input : output);
     }
     if (path !== '/v1/responses') {
       res.writeHead(404);

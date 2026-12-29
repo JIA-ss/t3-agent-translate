@@ -992,3 +992,115 @@ describe('Claude frames without identifiers', () => {
     assert.equal(calls.length, 0);
   });
 });
+
+describe('Claude display tools', () => {
+  const use = (id, name, input, parent_tool_use_id) => ({
+    type: 'assistant', session_id: 'main', parent_tool_use_id,
+    message: { content: [{ type: 'tool_use', id, name, input }] },
+  });
+  const result = (tool_use_id, content, tool_use_result) => ({
+    type: 'user', session_id: 'main', tool_use_result,
+    message: { content: [{ type: 'tool_result', tool_use_id, content }] },
+  });
+  const send = 'mcp__t3-code__send_to_user';
+  const data = (sentMessage) => ({ sentMessage, message: "Shown to the user. Don't repeat it." });
+
+  for (const blocks of [false, true]) {
+    it('translates all send_to_user copies once with ' + (blocks ? 'blocks in a child' : 'string content'), async () => {
+      const { translate, calls } = makeRecorder(() => '已检查');
+      const { output } = createClaude({ translate });
+      const call = use('send', send, { message: '**Checked**' }, blocks ? 'child' : undefined);
+      assert.deepEqual(await output(structuredClone(call)), call);
+      const frame = (value) => {
+        const content = JSON.stringify(data(value));
+        return result('send', blocks ? [{ type: 'text', text: content }] : content,
+          { content, structuredContent: data(value), _meta: { sentMessage: 'ignored' } });
+      };
+      const error = frame('Error');
+      error.message.content[0].is_error = true;
+      assert.deepEqual(await output(structuredClone(error)), error);
+      await output(use('other', 'Bash', {}));
+      const other = result('other', JSON.stringify(data('Other')), data('Other'));
+      assert.deepEqual(await output(structuredClone(other)), other);
+      assert.deepEqual(await output(frame('**Checked**')), frame('已检查'));
+      assert.deepEqual(calls, [{ text: '**Checked**', direction: 'out', meta: { sessionId: blocks ? 'main/child' : 'main' } }]);
+    });
+  }
+
+  it('keeps the brief answer identical in SendUserMessage and its result, only at top level', async () => {
+    const { translate, calls } = makeRecorder((_, dir, n) => '答' + n);
+    const { output } = createClaude({ translate });
+    const child = use('sub', 'SendUserMessage', { message: 'Private' }, 'child');
+    assert.deepEqual(await output(structuredClone(child)), child);
+    const call = (message) => use('brief', 'SendUserMessage', { message, other: 'Answer' });
+    assert.deepEqual(await output(call('Answer')), call('答1'));
+    assert.deepEqual(await output(result('brief', 'Sent', { message: 'Answer' })),
+      result('brief', 'Sent', { message: '答1' }));
+    assert.equal(calls.length, 1);
+  });
+
+  it('shares task subjects across creation, child updates, TaskList and TodoWrite', async () => {
+    const { translate, calls } = makeRecorder((_, dir, n) => '任务' + n);
+    const { output } = createClaude({ translate, sessionHint: 'main' });
+    const task = (subject) => ({ id: 'demo', subject, status: 'pending' });
+    const input = (subject) => use('create', 'TaskCreate', { subject, description: 'Keep this' });
+    assert.deepEqual(await output(input('Check')), input('任务1'));
+    const created = (subject) => result('create', [{ type: 'text', text: 'Task #demo created successfully: ' + subject }],
+      { task: task(subject), success: true });
+    assert.deepEqual(await output(created('Check')), created('任务1'));
+    const update = (subject) => use('edit', 'TaskUpdate', { taskId: 'demo', subject, status: 'pending' }, 'child');
+    assert.deepEqual(await output(update('Fix')), update('任务2'));
+    const edited = result('edit', 'Updated task #demo subject', { success: true, taskId: 'demo' });
+    assert.deepEqual(await output(structuredClone(edited)), edited);
+    await output(use('list', 'TaskList', {}));
+    const list = (subject) => result('list', 'Updated task #demo', { tasks: [task(subject)] });
+    assert.deepEqual(await output(list('Fix')), list('任务2'));
+    const todos = (content) => use('todo', 'TodoWrite', { todos: [{ content, activeForm: 'Fixing', status: 'pending' }] });
+    assert.deepEqual(await output(todos('Fix')), todos('任务2'));
+    assert.deepEqual(calls.map((c) => [c.text, c.meta.sessionId]), [['Check', 'main'], ['Fix', 'main']]);
+  });
+
+  it('translates only the subject of an exact text-only child TaskCreate result', async () => {
+    const { translate, calls } = makeRecorder(() => '验证');
+    const { output } = createClaude({ translate });
+    await output(use('create', 'TaskCreate', {}, 'child'));
+    const line = 'Task #abc-1 created successfully: ';
+    const other = result('create', 'Note: ' + line + 'Check');
+    assert.deepEqual(await output(structuredClone(other)), other);
+    assert.deepEqual(await output(result('create', line + 'Check')), result('create', line + '验证'));
+    assert.deepEqual(calls.map((c) => c.text), ['Check']);
+  });
+
+  it('still translates the report of a subagent that did not complete', async () => {
+    const { translate } = makeRecorder(() => '部分报告');
+    const { output } = createClaude({ translate });
+    await output(use('agent', 'Agent', { prompt: 'Look' }));
+    const frame = (text) => result('agent', [{ type: 'text', text }], { status: 'failed', content: [{ type: 'text', text }] });
+    assert.deepEqual(await output(frame('Partial report')), frame('部分报告'));
+  });
+
+  it('translates only the fast-mode rejection notification', async () => {
+    const { translate, calls } = makeRecorder(() => '已拒绝');
+    const { output } = createClaude({ translate });
+    const msg = { type: 'system', subtype: 'notification', key: 'fast-mode-overage-rejected', text: 'Rejected' };
+    assert.deepEqual(await output({ ...msg }), { ...msg, text: '已拒绝' });
+    assert.equal((await output({ ...msg, key: 'other' })).text, 'Rejected');
+    assert.equal(calls.length, 1);
+  });
+});
+
+it('Claude batches duplicate subjects from a TaskList snapshot once in the main session', async () => {
+  const { translate } = makeRecorder(() => assert.fail());
+  const batches = [];
+  translate.fields = async (slots, dir, { sessionId }) => {
+    batches.push([slots, dir, sessionId]);
+    return slots.map((_, i) => '任务' + i);
+  };
+  const { output } = createClaude({ translate, sessionHint: 'main' });
+  await output({ type: 'assistant', session_id: 'sub', parent_tool_use_id: 'child',
+    message: { content: [{ type: 'tool_use', name: 'TaskList', id: 'list', input: {} }] } });
+  const msg = (subjects) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'list' }] },
+    tool_use_result: { tasks: subjects.map((subject, i) => ({ id: String(i), subject })) } });
+  assert.deepEqual(await output(msg(['Build', 'Test', 'Build'])), msg(['任务0', '任务1', '任务0']));
+  assert.deepEqual(batches, [[[{ text: 'Build' }, { text: 'Test' }], 'out', 'main']]);
+});

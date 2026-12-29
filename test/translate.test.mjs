@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { standalone, conversational, finalRequest } from '../src/rules.mjs';
+import { requestText, userInput } from './requests.mjs';
+import { standalone, conversational, inputConversation, toAgent, finalRequest } from '../src/rules.mjs';
 import { makeTranslator, TranslationUnavailable } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
 import { protect, keysOf } from '../src/protect.mjs';
@@ -144,6 +145,46 @@ test('translation failures are never cached and simultaneous duplicates coalesce
   assert.deepEqual(await Promise.all([t('检查', 'in'), t('检查', 'in')]), ['Check', 'Check']);
   assert.equal(calls, 2);
 });
+test('DeepSeek thinks about what the user means, never about a finished reply', async (t) => {
+  const asked = [];
+  const make = (deepseek) => {
+    const translate = makeTranslator(
+      { url: 'https://api.deepseek.com/chat/completions', model: 'mock', modelLanguage: 'en', key: 'synthetic', timeoutMs: 5000, deepseek, context: { maxChars: 12000 } },
+      async (url, { body }) => {
+        asked.push(JSON.parse(body).thinking);
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { reasoning_content: '谁让你删了', content: 'Fine.' } }] });
+      });
+    t.after(() => translate.close());
+    return translate;
+  };
+  const deepseek = make(true);
+  assert.equal(await deepseek('让你删了？', 'in', { sessionId: 's' }), 'Fine.');
+  await deepseek('It is deleted.', 'out', { sessionId: 's' });
+  await make(false)('让你删了？', 'in', { sessionId: 's' });
+  assert.deepEqual(asked, [{ type: 'enabled' }, { type: 'disabled' }, undefined]);
+});
+test('only conversational DeepSeek inputs triple the fixed deadline', async (t) => {
+  const deadlines = [];
+  const original = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', (ms) => {
+    deadlines.push(ms);
+    return original.call(AbortSignal, ms);
+  });
+  const settings = translatorSettings({ baseUrl: 'https://api.deepseek.com', model: 'mock', timeoutMs: 1200, context: true }, 'fixture');
+  const translate = makeTranslator(settings, async () => Response.json({
+    choices: [{ finish_reason: 'stop', message: { content: 'Check' } }],
+  }));
+  t.after(translate.close);
+  await translate('检查', 'in', { sessionId: 'thread' });
+  await translate('Done.', 'out', { sessionId: 'thread' });
+  await translate('检查', 'in');
+  assert.deepEqual(deadlines, [
+    3600 + 4 * toAgent('检查').length,
+    1200 + 4 * finalRequest('Simplified Chinese', 'Done.').length,
+    1200 + 4 * '检查'.length,
+  ]);
+});
+
 test('API settings and key are restricted to the configured translation backend', async () => {
   const config = translatorSettings(
     { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
@@ -354,16 +395,16 @@ test('service refusals return the failure without rephrasing or splitting the re
   }
 });
 
-test('conversation and standalone requests use the same rules', async () => {
+test('input conversations use their own prompt and keep the first answer', async () => {
   const messages = [];
   const translate = model((s, req) => {
     messages.push(req.messages);
     return messages.length === 1 ? '没翻译' : 'Inspect';
   }, { ...local, context: true });
-  await translate('检查', 'in', { sessionId: 'thread' });
+  assert.equal(await translate('检查', 'in', { sessionId: 'thread' }), '没翻译');
   assert.deepEqual(messages[0], [
-    { role: 'system', content: conversational },
-    { role: 'user', content: finalRequest('English', '检查') },
+    { role: 'system', content: inputConversation('English') },
+    { role: 'user', content: toAgent('检查') },
   ]);
   assert.equal(messages.length, 1);
   const rules = conversational.slice(conversational.indexOf('Rules:'));
@@ -516,6 +557,45 @@ test('citations translate only the four prose fields, escape HTML and retain sur
     .replace('<new> &', '\\u003cnew\\u003e \\u0026');
   assert.equal(await translate(source, 'in'), 'Inspect\n' + expected + '\nAfter');
   assert.doesNotMatch(calls.join(''), /keep-this-id|不改|offset|Quoted text|assistant_citations/);
+});
+
+const citedText = '  看这里\r\n\n<assistant_citations>\nReference\n[ { "id":"a&b", "citation": {"text" : "原话", "offset":1.0} } ]\n</assistant_citations>\n\t再说一次  ';
+function citationFixture(t, fail) {
+  const calls = [];
+  const translate = model((last, { messages }) => {
+    calls.push(messages);
+    const text = requestText(last);
+    if (text === fail) return new Response(null, { status: 400 });
+    return { 原话: 'Quote', 看这里: 'Look here', 再说一次: 'Repeat', 继续: 'Continue' }[text];
+  }, { ...local, context: true });
+  t.after(translate.close);
+  return { calls, send: (text) => translate(text, 'in', { sessionId: 'cited' }) };
+}
+
+test('quotes precede the surrounding words in context while delivery keeps every structural byte', async (t) => {
+  const { calls, send } = citationFixture(t);
+  const delivered = await send(citedText);
+  assert.equal(delivered, citedText.replace('看这里', 'Look here').replace('原话', 'Quote').replace('再说一次', 'Repeat'));
+  assert.deepEqual(calls.map((m) => requestText(m.at(-1).content)), ['原话', '看这里', '再说一次']);
+  const quote = userInput('原话', 'Quote');
+  assert.deepEqual(calls[1].slice(1, -1), quote);
+  assert.deepEqual(calls[2].slice(1, -1), [...quote, ...userInput('看这里', 'Look here')]);
+});
+
+test('a refused quote stays byte-exact in place while surrounding words translate in order', async (t) => {
+  const { calls, send } = citationFixture(t, '原话');
+  assert.equal(await send(citedText), citedText.replace('看这里', 'Look here').replace('再说一次', 'Repeat'));
+  assert.deepEqual(calls.map((m) => requestText(m.at(-1).content)), ['原话', '看这里', '再说一次']);
+  assert.equal(calls[1].length, 2);
+  assert.deepEqual(calls[2].slice(1, -1), userInput('看这里', 'Look here'));
+});
+
+test('refusal of the user’s own words rolls back the preceding quote and all other parts', async (t) => {
+  const { calls, send } = citationFixture(t, '再说一次');
+  await assert.rejects(send(citedText), /refused/);
+  assert.equal(await send('继续'), 'Continue');
+  assert.deepEqual(calls.map((m) => requestText(m.at(-1).content)), ['原话', '看这里', '再说一次', '继续']);
+  assert.equal(calls.at(-1).length, 2);
 });
 
 test('citation metadata and JSON whitespace outside translated strings stay byte-identical', async () => {

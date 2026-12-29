@@ -1,3 +1,4 @@
+import { displaySentMessage, failedTool, t3Servers } from './sent-message.mjs';
 import { paragraphEnd } from './chunks.mjs';
 import { codexQuestions, displayFields, translateAnswer } from './questions.mjs';
 import { translatePrompt } from './delegated.mjs';
@@ -172,19 +173,35 @@ export function createCodex({ translate }) {
     boundedSet(asyncQuestions, threadId, pending);
   }
 
+  const reports = new Map();
+  async function itemText(text, threadId, id, replay) {
+    const k = id && threadId ? key(threadId, id) : undefined;
+    const cached = k && seenItems.get(k);
+    if (cached?.text === text) return cached.display;
+    const res = await safe(text, threadId, { replay, eventId: id });
+    if (k && res.ok) boundedSet(seenItems, k, { text, display: res.text });
+    return res.text;
+  }
+
   async function item(it, threadId, replay = false) {
     if (chatTypes.has(it?.type) && typeof it.text === 'string' && it.text) {
-      const k = it.id && threadId ? key(threadId, it.id) : undefined;
-      const cached = k && seenItems.get(k);
       const text = it.text;
-      if (cached?.text === text) it.text = cached.display;
-      else {
-        const res = await safe(text, threadId, {
-          replay,
-          eventId: it.id,
-        });
-        it.text = res.text;
-        if (k && res.ok) boundedSet(seenItems, k, { text, display: res.text });
+      it.text = await itemText(text, threadId, it.id, replay);
+      if (it.type === 'agentMessage') boundedSet(reports, key(threadId, text), it.text);
+    }
+    if (it?.type === 'mcpToolCall' && it.tool === 'send_to_user' && t3Servers.has(it.server) &&
+        it.result != null && !failedTool(it)) {
+      [it.result] = await displaySentMessage([it.result], (text) => itemText(text, threadId, it.id, replay));
+    }
+    // T3 republishes the child's answer on the parent's wait item, even
+    // after the turn's stream and delta caches have been cleared.
+    if (it?.type === 'collabAgentToolCall' && !failedTool(it)) {
+      for (const [child, state] of Object.entries(it.agentsStates ?? {})) {
+        if (!['completed', 'running', 'pendingInit'].includes(state?.status) ||
+            typeof state.message !== 'string' || !state.message.trim() || failedTool(state)) continue;
+        const k = key(child, state.message);
+        if (!reports.has(k)) boundedSet(reports, k, (await safe(state.message, child, { replay: true })).text);
+        state.message = reports.get(k);
       }
     }
     if (it?.type === 'userMessage' && Array.isArray(it.content)) {
@@ -220,7 +237,7 @@ export function createCodex({ translate }) {
       if (result && ref.method === 'thread/rollback') {
         asyncQuestions.delete(threadId);
         await translate.clear?.(threadId);
-        for (const map of [sent, seenItems, asked])
+        for (const map of [sent, seenItems, asked, reports])
           for (const k of map.keys()) if (JSON.parse(k)[0] === threadId) map.delete(k);
       }
       const entries = ref.method === 'thread/turns/list' ? result?.data : result?.thread?.turns;
@@ -334,6 +351,7 @@ export function createCodex({ translate }) {
         }
       } else await item(it, p.threadId, method === 'item/started');
       if (original && method === 'item/completed') {
+        boundedSet(reports, key(p.threadId, original), it.text);
         const values = displayed ?? new Map();
         boundedSet(values, original, it.text);
         boundedSet(displays, turnKey, values, 32);

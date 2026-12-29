@@ -1,3 +1,4 @@
+import { agentReply, outbound, requestText } from './requests.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -10,6 +11,7 @@ import { JsonLines } from '../src/framing.mjs';
 import { protect } from '../src/protect.mjs';
 import { usageReport } from '../src/usage.mjs';
 import { nextPiece } from '../src/stream.mjs';
+import { makeTranslator } from '../src/translate.mjs';
 
 const text = (text) => ({ type: 'text', text });
 const item = (text) => ({ type: 'agentMessage', id: 'i', text });
@@ -52,7 +54,7 @@ function fixture(t, provider, hook, stateDir, settings) {
     modelLanguage: 'en', timeoutMs: 2000, model: 'mock', context: { maxChars: 24000, stateDir }, ...settings,
   }, async (_, opts) => {
     const { messages, stream, stream_options } = JSON.parse(opts.body);
-    const source = messages.at(-1).content.split('\n').slice(1).join('\n');
+    const source = requestText(messages.at(-1).content);
     const content = render(source);
     calls.push({ messages, source, content, stream, stream_options });
     if (source === 'Fail.') return new Response(null, { status: 401 });
@@ -121,10 +123,13 @@ for (const [name, f] of Object.entries(providers)) {
     assert.equal(x.shown(), render(source));
     assert.deepEqual(x.calls.map((c) => c.source), ['继续', 'First.', 'Second.\n\nLast.']);
     await x.ask();
-    for (let i = 1; i < x.calls.length; i++) {
-      const prev = x.calls[i - 1];
-      assert.deepEqual(x.calls[i].messages.slice(0, -1), [...prev.messages, { role: 'assistant', content: prev.content }]);
-    }
+    const [input, first, last, next] = x.calls;
+    assert.deepEqual(first.messages.slice(1, -1), outbound('继续', 'Continue'));
+    assert.deepEqual(last.messages.slice(0, -1), [...first.messages, { role: 'assistant', content: first.content }]);
+    assert.deepEqual(next.messages.slice(0, -1), [
+      ...input.messages, { role: 'assistant', content: 'Continue' },
+      ...agentReply(first.content, first.source), ...agentReply(last.content, last.source),
+    ]);
   });
   test(name + ' does not append failures or repeat the finished reply', async (t) => {
     const x = fixture(t, name);
@@ -284,8 +289,9 @@ for (const [name, f] of Object.entries(providers)) {
     await x.end();
     await x.ask();
     assert.deepEqual(x.calls.map((c) => c.source), ['First.', 'Fail.', 'Second.', '继续']);
-    for (const call of x.calls.slice(1))
+    for (const call of x.calls.slice(1, -1))
       assert.deepEqual(call.messages.slice(0, -1), [...x.calls[0].messages, { role: 'assistant', content: '第一段。' }]);
+    assert.deepEqual(x.calls.at(-1).messages.slice(1, -1), agentReply('第一段。', 'First.'));
   });
 }
 
@@ -366,7 +372,7 @@ for (const [name, f] of Object.entries(providers)) {
     assert.equal(x.shown(), (code ? '' : '  ') + first + tail);
     assert.equal(snapshot(x), x.shown());
     await x.ask();
-    assert.equal(x.calls[1].messages.at(-2).content, first + tail);
+    assert.deepEqual(x.calls[1].messages.slice(1, -1), agentReply(first + tail, x.calls[0].source));
     assert.equal(x.calls[1].stream, false);
   });
 
@@ -408,6 +414,21 @@ for (const [name, f] of Object.entries(providers)) {
     assert.equal(x.calls[1].messages.length, 2);
   });
 }
+
+test('the framing of a long stream does not count towards the size limit', async () => {
+  const word = '译文'.repeat(2);
+  const event = 'data: ' + JSON.stringify({ id: 'x'.repeat(260), choices: [{ delta: { content: word } }] }) + '\n\n';
+  const stream = (count) => new Response(ReadableStream.from((function* () {
+    for (let i = 0; i < count; i += 100) yield Buffer.from(event.repeat(100));
+    yield Buffer.from(stop + done);
+  })()));
+  assert.ok(event.length * 2000 > 512 * 1024);
+  const settings = { url: 'http://127.0.0.1/v1/chat/completions', model: 'mock', modelLanguage: 'en', timeoutMs: 5000 };
+  const translate = makeTranslator(settings, async () => stream(2000));
+  assert.equal(await translate('A long report.', 'out'), word.repeat(2000));
+  const endless = makeTranslator(settings, async () => stream(140000));
+  await assert.rejects(endless('A long report.', 'out'));
+});
 
 test('SSE usage, missing usage, retry before display, oversized and incomplete streams', async (t) => {
   const usageDir = await mkdtemp(join(tmpdir(), 'stream-usage-'));
@@ -498,7 +519,7 @@ for (const [name, f] of Object.entries(providers)) {
         assert.equal(snapshot(x), visible);
         assert.equal(x.calls.length, 1);
         await x.ask();
-        assert.equal(x.calls[1].messages.at(-2).content, raw);
+        assert.deepEqual(x.calls[1].messages.slice(1, -1), agentReply(raw, x.calls[0].source));
         x.close();
       }
     }));

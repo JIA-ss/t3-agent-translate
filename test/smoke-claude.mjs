@@ -1,4 +1,6 @@
 // Exercise the installed CLI in a blank temporary home. All endpoints are local.
+import { outbound, requestText } from './requests.mjs';
+import { finalRequest, toAgent } from '../src/rules.mjs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -89,7 +91,7 @@ const api = await loopback({
         reviews.push(body);
         return completion(res, 'MATCH');
       }
-      const last = body.messages.at(-1).content.split('\n').at(-1);
+      const last = requestText(body.messages.at(-1).content);
       requests.push(body.messages);
       if (last.startsWith('I removed the ')) {
         const [file] = last.match(/`kite\.svg`/g) ?? [];
@@ -200,12 +202,8 @@ try {
     assert.ok(api.events.some((e) => e.type === 'assistant' && e.message.content.some((c) => c.text === zh)));
   }
   const [q, en, reply, zh] = chat[0];
-  assert.deepEqual(requests.at(-1).slice(1, 5), [
-    { role: 'user', content: 'Translate into English:\n' + q },
-    { role: 'assistant', content: en },
-    { role: 'user', content: 'Translate into Simplified Chinese:\n' + reply },
-    { role: 'assistant', content: zh },
-  ]);
+  assert.equal(requests[2].at(-1).content, toAgent(q));
+  assert.deepEqual(requests.at(-1).slice(1, 5), [...outbound(q, en), ...outbound(reply, zh, 'Simplified Chinese')]);
   assert.doesNotMatch(JSON.stringify(requests.at(-1)), /模拟翻译中断|Original reply during/);
   assert.equal(reviews.length, 0);
   assert.equal(drafts.length, chat.length - 1);
@@ -214,7 +212,7 @@ try {
   assert.equal(requests.length, chat.length * 2 + 2 + resume.length);
   for (const [i, [en, zh]] of paragraphs.entries()) {
     const sent = requests.at(i - paragraphs.length);
-    assert.equal(sent.at(-1).content, 'Translate into Simplified Chinese:\n' + en);
+    assert.equal(sent.at(-1).content, finalRequest('Simplified Chinese', en));
     if (i < resume.length)
       assert.deepEqual(requests.at(i + 1 - paragraphs.length).slice(0, -1), [...sent, { role: 'assistant', content: zh }]);
   }

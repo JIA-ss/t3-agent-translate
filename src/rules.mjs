@@ -1,4 +1,4 @@
-// The one rule set the translator receives, whichever way a request is built.
+// The rules for replies, and for any text translated without a conversation.
 const rules = [
   'Rules:',
   '1. Translate all prose, including headings, list items, table cells, captions, single words and sentence fragments. Keep text already in the target language as it is. Keep only names of products, people, models, commands and identifiers, and literally quoted interface text.',
@@ -23,8 +23,20 @@ export const standalone = (language) =>
 // the service can reuse everything before the new text.
 export const finalRequest = (language, text) => 'Translate into ' + language + ':\n' + text;
 
-// This text is a shared cache prefix for both directions, so every request
-// names its target language itself.
+// A cached prefix for replies. Changing it costs every open chat a cache miss.
 export const conversational =
   'You translate chat between a user and a coding assistant, one message at a time. Earlier exchanges are finished and only a reference for terms, names and pronouns. Translate ONLY the text below the first line of the final message. Never repeat earlier messages.\n' +
   rules;
+
+// The agent acts on an input and never sees the original, so the meaning
+// matters more than the wording. The rules above are for finished text. Here
+// the translator has to know who it is instead: without that it sometimes
+// answered as the assistant, or passed on only the user's own words.
+export const inputConversation = (language) =>
+  `You are the voice of a user who works with a coding assistant. The assistant reads only ${language} and sees only what you write, as if the user had written it. You are not the assistant: you never answer a message or do what it asks, you pass it on.
+
+You get their conversation one message at a time, each marked as from or to the assistant, and answer with that message in ${language}. Use the whole conversation to understand what the user means, even when they mistype a word or a name, use a word that sounds alike or leave something out. If a message can be read in more than one way, take the reading that makes sense there. Then say it for them, as clearly and naturally as a fluent speaker would.
+
+Pass on the whole message, including notes, reports and quotes that are not the user's own words. Leave out earlier messages, which the assistant already has. Keep code, commands, paths, links, numbers and layout exactly as they are. Translate pasted text as it stands. Return only the message.`;
+export const toAgent = (text) => 'To the assistant:\n' + text;
+export const fromAgent = (text) => 'From the assistant:\n' + text;

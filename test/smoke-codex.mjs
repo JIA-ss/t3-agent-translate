@@ -1,5 +1,7 @@
 // Local transport test with the real Codex binary and two deterministic services.
 // No real credentials. Never use the caller's Codex home or any existing thread.
+import { agentReply, outbound, requestText, userInput } from './requests.mjs';
+import { conversational, finalRequest, inputConversation, toAgent } from '../src/rules.mjs';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { loopback, completion, assistantEventStream } from './loopback.mjs';
@@ -22,7 +24,7 @@ function handle(url, body, res, headers) {
   if (url === '/v1/chat/completions') {
     if (body.messages.at(-1).content.endsWith('助手忙时插入')) return completion(res, 'Insert while busy.');
     requests.push(body.messages);
-    const input = body.messages.at(-1).content.split('\n').slice(1).join('\n');
+    const input = requestText(body.messages.at(-1).content);
     translated.push(input);
     if (!dictionary.has(input)) {
       res.writeHead(503);
@@ -100,12 +102,17 @@ try {
     requests.map((row) => row.length),
     [2, 4, 6, 8, 10]
   );
-  for (let i = 1; i < requests.length; i++) {
-    assert.deepEqual(requests[i].slice(0, -1), [
-      ...requests[i - 1],
-      { role: 'assistant', content: dictionary.get(translated[i - 1]) },
-    ]);
+  const inputs = [{ role: 'system', content: inputConversation('English') }];
+  const replies = [{ role: 'system', content: conversational }];
+  for (const [i, [q, en, reply, zh]] of turns.entries()) {
+    const ask = requests[2 * i], answer = requests[2 * i + 1];
+    assert.deepEqual(ask, [...inputs, { role: 'user', content: toAgent(q) }]);
+    inputs.push(...userInput(q, en), ...agentReply(zh, reply));
+    replies.push(...outbound(q, en));
+    assert.deepEqual(answer, [...replies, { role: 'user', content: finalRequest('Simplified Chinese', reply) }]);
+    replies.push(...outbound(reply, zh, 'Simplified Chinese'));
   }
+  assert.deepEqual(requests.at(-1).slice(0, -1), inputs);
   assert.doesNotMatch(JSON.stringify(requests), /助手忙时插入/);
   console.log('Rejected steer excluded from history. No second-pass review requests.');
   console.log('Stable translation prefix verified across both directions.');

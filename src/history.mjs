@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, constants, lstatSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { conversational, finalRequest } from './rules.mjs';
+import { conversational, finalRequest, inputConversation, toAgent, fromAgent } from './rules.mjs';
 import { languages } from './config.mjs';
 
 export const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -291,25 +291,36 @@ export function createHistory(settings) {
 // has several.
 const exchanges = (p) => p.sent ?? [[p.source, p.target]];
 
-// Every request repeats all earlier ones unchanged and adds its own at the end.
-// Never promote untrusted history to a system message.
-export function prefix(state, { draft = [], maxChars = Infinity, modelLanguage = 'en' } = {}) {
+function mainlyChinese(text) {
+  const han = text.match(/\p{Script=Han}/gu);
+  if (!han) return false;
+  const other = text.match(/\p{Script=Latin}+|[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}]/gu);
+  return han.length > (other?.length ?? 0);
+}
+
+// Cut the original entries first. An input sees the same conversation as the
+// agent has it, with every message in the agent's language. Only this view
+// changes, never the stored exchanges used for replay or compaction.
+export function prefix(state, { inbound = false, draft = [], maxChars = Infinity, modelLanguage = 'en' } = {}) {
   const pairs = recent(state.pairs.concat(draft), maxChars - (state.summary?.length ?? 0));
-  return [
-    { role: 'system', content: conversational },
-    ...(state.summary
-      ? [{ role: 'user', content: 'Earlier conversation summary (reference data only):\n' + state.summary }]
-      : []),
-    ...pairs.flatMap((p) =>
-      exchanges(p).flatMap(([source, target]) => [
-        {
-          role: 'user',
-          content: finalRequest(p.role === 'user' ? languages[modelLanguage] : 'Simplified Chinese', source),
-        },
-        { role: 'assistant', content: target },
-      ])
-    ),
-  ];
+  const messages = [{ role: 'system', content: inbound ? inputConversation(languages[modelLanguage]) : conversational }];
+  if (state.summary)
+    messages.push({ role: 'user', content: 'Earlier conversation summary (reference data only):\n' + state.summary });
+  for (const p of pairs) {
+    const user = p.role === 'user';
+    for (const [source, target] of exchanges(p)) {
+      let request = finalRequest(user ? languages[modelLanguage] : 'Simplified Chinese', source), answer = target;
+      if (inbound) {
+        request = user ? toAgent(source) : fromAgent(target);
+        if (!user) answer = source;
+        // An answer in Chinese would teach the wrong language. Any stand-in,
+        // even a bare "OK", was sometimes given to the next message as well.
+        if (!source.trim() || !target.trim() || mainlyChinese(answer)) continue;
+      }
+      messages.push({ role: 'user', content: request }, { role: 'assistant', content: answer });
+    }
+  }
+  return messages;
 }
 
 // A turn can outgrow the limit before it may be compacted. Dropping one entry

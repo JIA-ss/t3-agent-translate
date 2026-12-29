@@ -1422,3 +1422,87 @@ test('ACP monitor control records bypass translation while similar prose is rend
   ])
     assert.deepEqual(await a.output(messageChunk(prose)), messageChunk('ZH(' + prose + ')'));
 });
+
+const toolFrame = (update, sessionId = 'main') =>
+  acpUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'tool', ...update }, sessionId);
+for (const [name, call, wrap] of [
+  ['direct', { title: 'Running mcp_t3-code_send_to_user?', rawInput: { message: 'Hello' } }, (data) => data],
+  ['proxy', { title: 'Run mcp_t3-code_tool_call', rawInput: { name: 'send_to_user', arguments: { message: 'Hello' } } },
+    (data) => ({ result: { structuredContent: data, content: [{ type: 'text', text: JSON.stringify(data) }] } })],
+  ['lazy', { title: 'MCP Tool send_to_user', rawInput: { ServerName: 't3-code', ToolName: 'send_to_user', Arguments: { message: 'Hello' } } },
+    (data) => [{ type: 'text', text: { text: JSON.stringify(data) } }]],
+  ['terminal', { kind: 'execute', rawInput: { CommandLine: "acp-mcp-call send_to_user - <<'EOF'\n{}\nEOF" } },
+    (data) => ({ exit_code: 0, output: 'Exit 0\nCommand output:\n' + JSON.stringify({ structuredContent: data }) + '\r\n' })],
+]) {
+  test('ACP send_to_user via ' + name + ' survives an id-only update in its own session', async () => {
+    const { translate, calls } = makeRecorder();
+    const { output } = createAntigravity({ translate });
+    const start = toolFrame({ sessionUpdate: 'tool_call', ...call });
+    assert.equal(JSON.stringify(await output(structuredClone(start))), JSON.stringify(start));
+    const raw = (sentMessage) => wrap({ sentMessage, message: 'Do not repeat.' });
+    for (const frame of [toolFrame({ rawOutput: raw('Other') }, 'other'), toolFrame({ rawOutput: 'Summary' }),
+      toolFrame({ status: 'failed', rawOutput: raw('Failed') }), toolFrame({ rawOutput: { error: {}, result: raw('Error') } })])
+      assert.deepEqual(await output(structuredClone(frame)), frame);
+    if (name === 'terminal') {
+      const failed = toolFrame({ rawOutput: { ...raw('Error'), exit_code: 1 } });
+      assert.deepEqual(await output(structuredClone(failed)), failed);
+    }
+    if (name === 'proxy') await output(toolFrame({ title: call.title }));
+    const end = (s) => toolFrame({ status: 'completed', rawOutput: raw(s) });
+    for (let i = 0; i < 2; i++) assert.deepEqual(await output(end('Hello')), end('ZH(Hello)'));
+    assert.deepEqual(calls.map((c) => c.text), ['Hello']);
+  });
+}
+
+test('ACP update_steps translates checklist titles only, excluding forwarded child calls', async () => {
+  const { translate, calls } = makeRecorder();
+  const { output } = createAntigravity({ translate });
+  const steps = (title) => ({ rawInput: { steps: [{ title, status: 'done' }] } });
+  const call = { sessionUpdate: 'tool_call', title: 'Run update_steps', kind: 'other' };
+  const child = toolFrame({ ...call, toolCallId: 'b468c81b-2044-4f34-93aa-16487d896d06:tool', ...steps('Child') });
+  assert.deepEqual(await output(structuredClone(child)), child);
+  assert.deepEqual(await output(toolFrame({ ...call, ...steps('Check') })), toolFrame({ ...call, ...steps('ZH(Check)') }));
+  assert.deepEqual(await output(toolFrame(steps('Fix'))), toolFrame(steps('ZH(Fix)')));
+  assert.deepEqual(calls.map((c) => c.text), ['Check', 'Fix']);
+});
+
+test('ACP markdown plans use chat translation and keep plan metadata', async () => {
+  const { translate, calls } = makeRecorder();
+  translate.fields = () => assert.fail();
+  const { output } = createAntigravity({ translate });
+  const plan = (content) => toolFrame({ sessionUpdate: 'plan_update', planId: 'p', plan: { type: 'markdown', content } });
+  assert.deepEqual(await output(plan('# Check')), plan('ZH(# Check)'));
+  assert.equal(calls.length, 1);
+});
+
+test('ACP terminal links recognize the actual command and ignore comments, heredoc bodies and unrelated tools', async () => {
+  const { translate, calls } = makeRecorder();
+  const { output } = createAntigravity({ translate });
+  const result = (sentMessage) => ({ rawOutput: { sentMessage } });
+  for (const call of [
+    { title: 'Run mcp_t3-code_other' },
+    { title: 'MCP Tool send_to_user', rawInput: { ServerName: 'other', ToolName: 'send_to_user' } },
+    { kind: 'execute', rawInput: { command: '# acp-mcp-call send_to_user x\ncat <<EOF\nacp-mcp-call send_to_user y\nEOF' } },
+  ]) {
+    const other = toolFrame({ sessionUpdate: 'tool_call', ...call, ...result('Private') });
+    assert.deepEqual(await output(structuredClone(other)), other);
+  }
+  const start = toolFrame({ sessionUpdate: 'tool_call', kind: 'execute', content: [{ type: 'terminal', terminalId: 'term' }] });
+  await output(start);
+  const cmd = acpUpdate({ sessionUpdate: 'terminal_update', terminalId: 'term', command: 'acp-mcp-call send_to_user {}' }, 'main');
+  assert.deepEqual(await output(structuredClone(cmd)), cmd);
+  assert.deepEqual(await output(toolFrame(result('Notice'))), toolFrame(result('ZH(Notice)')));
+  assert.deepEqual(calls.map((c) => c.text), ['Notice']);
+});
+
+test('ACP unwraps result before applying T3 depth and leaves malformed and failed copies intact', async () => {
+  const { translate, calls } = makeRecorder();
+  const { output } = createAntigravity({ translate });
+  const frame = (content) => toolFrame({ title: 'Run mcp_t3-code_send_to_user', rawOutput: { result: { content } } });
+  const blocks = (sentMessage) => [{ type: 'text', text: JSON.stringify(JSON.stringify(JSON.stringify({ sentMessage }))) }];
+  for (const other of [frame([{ text: '{oops' }]), frame([{ text: JSON.stringify(blocks('Too deep')[0].text) }]),
+    frame([...blocks('Error'), { text: '{"_tag":"OrchestratorMcpFailure"}' }])])
+    assert.deepEqual(await output(structuredClone(other)), other);
+  assert.deepEqual(await output(frame(blocks('Notice'))), frame(blocks('ZH(Notice)')));
+  assert.deepEqual(calls.map((c) => c.text), ['Notice']);
+});

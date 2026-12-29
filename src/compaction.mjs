@@ -12,10 +12,11 @@ const instruction =
 export function createCompaction({ history, settings, request }) {
   const limit = settings.context.maxChars;
   const budget = Math.min(16000, Math.floor(limit / 2));
-  // The newest quarter stays word for word. While everything fits in it, a
-  // compaction of the agent's own context changes nothing here: the full text
-  // is a better reference than a summary, and its cached prefix stays valid.
-  const outdated = (state) => tail(state.pairs, limit / 4);
+  // The translator can read far more than the agent keeps. While everything
+  // fits, a compaction of the agent's own context changes nothing here: the
+  // full text is a better reference than a summary, and its cached prefix
+  // stays valid. After that the newer half stays word for word.
+  const outdated = (state) => (contextLength(state) < limit ? 0 : tail(state.pairs, limit / 2));
   function clean(value) {
     if (
       typeof value !== 'string' ||
@@ -118,12 +119,11 @@ export function createCompaction({ history, settings, request }) {
 
   async function before(tx) {
     try {
+      // A summary can be postponed: the store is locked, a peer is writing it,
+      // or a prompt is only half translated. Keep the full text for the next
+      // attempt. Each request is cut to size on its own.
       await summarize(tx);
-      // A peer may still own the full prefix, or may have appended more
-      // turns during inference. Bound the local view in either case.
-      const s = tx.state;
-      if (s.summary?.length > budget) delete s.summary;
-      compact(s, limit);
+      if (tx.state.summary?.length > budget) delete tx.state.summary;
     } catch {
       // History is optional, including when a checkpoint is unavailable.
     }

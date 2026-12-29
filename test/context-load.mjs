@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { finalRequest, fromAgent, toAgent } from '../src/rules.mjs';
+import { outbound, requestText } from './requests.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
 
@@ -17,21 +19,41 @@ let processed = 0,
   compactions = 0,
   reopens = 0,
   peak = 0;
-const source = (m) => m.content.slice(m.content.indexOf('\n') + 1);
+const source = (m) => requestText(m.content);
 const size = ([request, answer]) => source(request).length + answer.content.length + 8;
+// Compare both views to the original order. The stub labels every translated reply.
+function stored(messages, inbound) {
+  if (!inbound) return messages;
+  const result = [];
+  for (let i = 0; i < messages.length; i += 2) {
+    const request = messages[i], answer = messages[i + 1];
+    const text = source(request);
+    assert.equal(request.role, 'user');
+    assert.equal(answer.role, 'assistant');
+    if (text.startsWith('TRANSLATED 译文')) {
+      assert.equal(request.content, fromAgent(text));
+      result.push(...outbound(answer.content, text, 'Simplified Chinese'));
+    } else {
+      assert.equal(request.content, toAgent(text));
+      result.push(...outbound(text, answer.content));
+    }
+  }
+  return result;
+}
 function open() {
   return makeTranslator({ ...settings, provider: 'codex' }, async (_, opts) => {
     const { messages, max_tokens } = JSON.parse(opts.body);
     if (max_tokens === 16)
       return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'MATCH' } }] });
     const latest = messages.at(-1).content;
-    const body = latest.slice(latest.indexOf('\n') + 1);
+    const body = requestText(latest);
     const other = body.includes('Cedar') ? 'Pear' : 'Cedar';
     const here = other === 'Pear' ? 'Cedar' : 'Pear';
-    const history = messages.slice(1, -1);
+    const inbound = latest.startsWith(toAgent(''));
+    const history = stored(messages.slice(1, -1), inbound);
     const raw = JSON.stringify(messages);
     assert.ok(!raw.includes(other));
-    assert.equal(body.includes('`sensitiveFn`'), latest.includes('Translate into English'));
+    assert.equal(body.includes('`sensitiveFn`'), inbound);
     let length = 0;
     for (let i = 0; i < history.length; i += 2) length += size(history.slice(i, i + 2));
     peak = Math.max(peak, length);
@@ -42,7 +64,6 @@ function open() {
       assert.ok(history.some((m) => m.content.includes('术语指的是')));
       assert.deepEqual(history.slice(-2), prev.slice(-2));
     } else if (prev) assert.deepEqual(history, prev);
-    const inbound = latest.includes('Translate into English');
     processed++;
     const literals = body.match(/`sensitiveFn`/g) ?? [];
     const content = [
@@ -50,7 +71,7 @@ function open() {
       ...literals,
       ...(body.match(/\d+/g) ?? []),
     ].join(' ');
-    prior.set(here, [...messages.slice(1), { role: 'assistant', content }]);
+    prior.set(here, [...history, ...outbound(body, content, inbound ? 'English' : 'Simplified Chinese')]);
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
 }
@@ -91,7 +112,7 @@ try {
 // after reopening the database to exercise persisted de-duplication.
 const followDir = await mkdtemp(join(tmpdir(), 't3-follow-stress-'));
 const follow = translatorSettings(
-  { baseUrl: 'http://localhost:1/v1', model: 'stub', context: { compaction: 'follow', stateDir: followDir } },
+  { baseUrl: 'http://localhost:1/v1', model: 'stub', context: { compaction: 'follow', maxChars: 60000, stateDir: followDir } },
   ''
 );
 let requests = 0,
@@ -100,7 +121,7 @@ let requests = 0,
   activeSummary = '',
   expected = '';
 const exchanges = [];
-let summarized;
+let summarized, turnBudget;
 function followOpen() {
   return makeTranslator({ ...follow, provider: 'codex' }, async (_, opts) => {
     const { messages, max_tokens } = JSON.parse(opts.body);
@@ -109,7 +130,7 @@ function followOpen() {
     if (max_tokens) {
       const data = JSON.parse(messages.at(-1).content);
       assert.deepEqual(data.conversation, summarized.map(([request]) => [
-        request.content.startsWith('Translate into English') ? 'user' : 'assistant',
+        request.content.startsWith(finalRequest('English', '')) ? 'user' : 'assistant',
         source(request).replace('`sensitiveFn`', '[literal]'),
       ]));
       assert.equal(data.previous, activeSummary);
@@ -120,16 +141,36 @@ function followOpen() {
     }
     requests++;
     const context = messages.slice(1, -1);
-    const inbound = messages.at(-1).content.includes('Translate into English');
-    if (expected) assert.ok(context[0].content.endsWith(expected));
-    assert.deepEqual(context.slice(expected ? 1 : 0), exchanges.flat());
+    const inbound = messages.at(-1).content.startsWith(toAgent(''));
+    if (expected) assert.deepEqual(context[0], {
+      role: 'user', content: 'Earlier conversation summary (reference data only):\n' + expected,
+    });
+    assert.ok(exchanges.reduce((n, entry) => n + size(entry), expected.length) <= follow.context.maxChars);
+    assert.deepEqual(stored(context.slice(expected ? 1 : 0), inbound), exchanges.flat());
     const literals = messages.at(-1).content.match(/`sensitiveFn`/g) ?? [];
-    const content = [
+    let content = [
       inbound ? 'TRANSLATED safe prompt. Do not modify settings.' : 'TRANSLATED 译文',
       ...literals,
       ...(messages.at(-1).content.match(/\d+/g) ?? []),
     ].join(' ');
-    exchanges.push([messages.at(-1), { role: 'assistant', content }]);
+    const text = source(messages.at(-1));
+    const language = inbound ? 'English' : 'Simplified Chinese';
+    assert.equal(messages.at(-1).content, inbound ? toAgent(text) : finalRequest(language, text));
+    // Fill the window in 100 turns, then its freed half in each subsequent
+    // block of 100. Include any retained pairs and the summary in the budget.
+    if (!inbound) {
+      const turn = requests / 2;
+      if (turn % 100 === 1) {
+        const retained = exchanges.slice(0, -1).reduce((n, entry) => n + size(entry), expected.length);
+        turnBudget = follow.context.maxChars - retained;
+      }
+      const budget = Math.floor(turnBudget / (100 - (turn - 1) % 100));
+      turnBudget -= budget;
+      const length = budget - size(exchanges.at(-1)) - text.length - 8;
+      assert.ok(length >= content.length);
+      content = content.padEnd(length, '文');
+    }
+    exchanges.push(outbound(text, content, language));
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
   });
 }
@@ -137,7 +178,8 @@ translate = followOpen();
 try {
   for (let i = 0; i < 1000; i++) {
     if (i > 0 && i % 100 === 0) {
-      let remaining = follow.context.maxChars / 4;
+      assert.equal(exchanges.reduce((n, entry) => n + size(entry), activeSummary.length), follow.context.maxChars);
+      let remaining = follow.context.maxChars / 2;
       let keep = 0;
       for (const pair of exchanges.toReversed()) {
         if ((remaining -= size(pair)) < 0) break;

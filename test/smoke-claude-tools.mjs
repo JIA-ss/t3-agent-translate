@@ -1,5 +1,6 @@
 // Exercise questions, subagents, plans, documents and interrupts with the
 // installed CLI, in the same mode as T3. All endpoints are local.
+import { requestText } from './requests.mjs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -121,7 +122,7 @@ const api = await loopback({
   handle: (url, body, res) => {
     if (url === '/v1/chat/completions') {
       translations.push(body.messages);
-      const last = body.messages.at(-1).content.replace(/^Translate into [^\n]*\n/, '');
+      const last = requestText(body.messages.at(-1).content);
       if (last.includes('慢速')) return void stalled++;
       const parts = last.split('\n\n').map((part) => dict.get(part));
       if (parts.includes(undefined)) {
@@ -251,7 +252,7 @@ try {
   assert.equal((await api.receive(done)).result, '仍然在线。');
   assert.ok(!seen.some((messages) => /\p{Script=Han}/u.test(messages)), 'the model received Chinese');
   const history = translations.at(-1).slice(1, -1)
-    .flatMap((m) => m.content.replace(/^Translate into [^\n]*\n/, '').split('\n\n'));
+    .flatMap((m) => (m.role === 'user' ? requestText(m.content) : m.content).split('\n\n'));
   const count = (value) => history.filter((line) => line === value).length;
   for (const value of [question.question, ...question.options.map((o) => o.label)])
     assert.equal(count(value), answers.length, value);

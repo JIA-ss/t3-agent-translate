@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { agentReply, requestText, userInput } from './requests.mjs';
 import { translatorSettings } from '../src/config.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { createCodex } from '../src/codex.mjs';
@@ -33,7 +34,7 @@ function fixture({ context = {}, summary, translate } = {}) {
         : 'The ledger is a database.'
       : translate
         ? translate(req)
-        : ('Check ' + (req.messages.at(-1).content.match(/⟦[^⟧]+⟧|`[^`]+`|(?: reference){40,}/g) ?? []).join(' ')).trimEnd();
+        : ('Check ' + (req.messages.at(-1).content.match(/⟦[^⟧]+⟧|`[^`]+`/g) ?? []).join(' ')).trimEnd();
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: result } }] });
   });
   return { t, calls, summaries: () => calls.filter((x) => x.max_tokens) };
@@ -44,13 +45,27 @@ async function directory(t) {
   return stateDir;
 }
 
-const older = (text) => text + ' reference'.repeat(52);
-const exchange = (source) => [
-  { role: 'user', content: 'Translate into English:\n' + source },
-  { role: 'assistant', content: 'Check' },
-];
+// A normal mock answer is 'Check'. Allow room for a final turn when a test
+// needs the history to reach the threshold only after that turn is stored.
+const size = (source) => source.length + 'Check'.length + 8;
+const older = (text, last = null) => text.padEnd(2048 - size('') - (last ? size(last) : 0), '测');
 
-test('within the newest quarter neither native text nor a marker disturbs the prefix', async () => {
+// Count the context in stored characters, excluding the system, request
+// headers and the new message. These fixtures use plain bilingual pairs.
+function assertBounded(calls, limit) {
+  const header = 'Earlier conversation summary (reference data only):\n';
+  for (const { messages, max_tokens } of calls) {
+    if (max_tokens) continue;
+    const history = messages.slice(1, -1);
+    let length = 0;
+    if (history[0]?.content.startsWith(header)) length = history.shift().content.length - header.length;
+    for (let i = 0; i < history.length; i += 2)
+      length += requestText(history[i].content).length + history[i + 1].content.length + 8;
+    assert.ok(length <= limit, `sent ${length} context characters, limit ${limit}`);
+  }
+}
+
+test('with a short history neither native text nor a marker disturbs the prefix', async () => {
   const { t, calls } = fixture();
   await t('检查账本', 'in', left);
   await t.compact('left', { eventId: 'native', summary: 'A different wording.' });
@@ -62,12 +77,13 @@ test('within the newest quarter neither native text nor a marker disturbs the pr
     assert.deepEqual(calls[i].messages.slice(0, -1), [...calls[i - 1].messages, { role: 'assistant', content: 'Check' }]);
 });
 
-test('only entries older than the newest quarter go into one summary', async () => {
+test('only entries older than the newest half go into one summary', async () => {
   for (const summary of [undefined, 'Native summary.']) {
     const { t, calls, summaries } = fixture();
-    // Two 243-character sources plus their translations and overhead fill exactly 512.
-    const recent = ['甲', '乙'].map((s) => s.padEnd(243, ' reference'));
-    await t('旧消息', 'in', left);
+    // Each pair occupies 512 characters including the answer and overhead.
+    const recent = ['甲', '乙'].map((s) => s.padEnd(499, '测'));
+    const old = '旧消息'.padEnd(1011, '测');
+    await t(old, 'in', left);
     for (const source of recent) await t(source, 'in', left);
     const event = { eventId: 'once', summary };
     await t.compact('left', event);
@@ -76,12 +92,75 @@ test('only entries older than the newest quarter go into one summary', async () 
     await t('结束', 'in', left);
     assert.equal(summaries().length, summary ? 0 : 1);
     if (!summary)
-      assert.deepEqual(JSON.parse(summaries()[0].messages.at(-1).content).conversation, [['user', '旧消息']]);
+      assert.deepEqual(JSON.parse(summaries()[0].messages.at(-1).content).conversation, [['user', old]]);
     const [, reference, ...messages] = calls.at(-1).messages;
     assert.equal(reference.role, 'user');
     assert.ok(reference.content.endsWith(summary ?? 'The ledger is a database.'));
-    assert.deepEqual(messages.slice(0, -1), [...recent.flatMap(exchange), ...exchange('继续')]);
+    assert.deepEqual(messages.slice(0, -1), [...recent.flatMap((text) => userInput(text, 'Check')), ...userInput('继续', 'Check')]);
   }
+});
+
+test('below maxChars a marker or native summary preserves both directions byte for byte', async () => {
+  // Stop one character short and probe each direction in a separate session
+  // so the first probe cannot push the second over the limit.
+  for (const direction of ['in', 'out']) {
+    const probe = async (event) => {
+      const { t, calls, summaries } = fixture({ context: { maxChars: 1024 } });
+      const reply = 'The ledger is ready.';
+      await t('查'.repeat(1023 - size('') - size(reply)), 'in', left);
+      await t(reply, 'out', left);
+      if (event) await t.compact('left', event);
+      await t(direction === 'in' ? '继续' : 'Next step.', direction, left);
+      t.close();
+      assert.equal(summaries().length, 0);
+      assert.equal(calls.length, 3);
+      assertBounded(calls, 1024);
+      const prefix = calls.at(-1).messages.slice(0, -1);
+      assert.equal(prefix.length, 5);
+      return prefix;
+    };
+    const control = await probe();
+    assert.deepEqual(await probe({ eventId: 'marker' }), control);
+    assert.deepEqual(await probe({ eventId: 'native', summary: 'New wording.' }), control);
+  }
+});
+
+test('at maxChars one summary covers exactly the older half of a bilingual conversation', async () => {
+  const { t, calls, summaries } = fixture({ context: { maxChars: 1024 } });
+  const prompts = ['甲', 'First', '乙', 'Second'].map((text, i) => text.padEnd(256 - size(''), i % 2 ? 'a' : '查'));
+  for (const [i, text] of prompts.entries()) await t(text, i % 2 ? 'out' : 'in', left);
+  assert.equal(summaries().length, 0);
+  await t.compact('left', { eventId: 'boundary' });
+  await t('继续', 'in', left);
+  assert.equal(summaries().length, 1);
+  assert.deepEqual(JSON.parse(summaries()[0].messages.at(-1).content), {
+    previous: '', conversation: [['user', prompts[0]], ['assistant', prompts[1]]],
+  });
+  assert.deepEqual(calls.at(-1).messages.slice(1, -1), [
+    { role: 'user', content: 'Earlier conversation summary (reference data only):\nThe ledger is a database.' },
+    ...userInput(prompts[2], 'Check'), ...agentReply('Check', prompts[3]),
+  ]);
+  assertBounded(calls, 1024);
+  t.close();
+});
+
+test('crossing maxChars inside an atomic prompt defers one summary without losing the oldest entry', async () => {
+  const { t, calls, summaries } = fixture({ context: { maxChars: 1024 } });
+  const parts = ['甲', '乙', '丙', '丁', '戊', '己'].map((text) => text.padEnd(220 - size(''), '查'));
+  for (const text of parts.slice(0, 3)) await t(text, 'in', left);
+  await t.atomic('left', async () => {
+    for (const text of parts.slice(3)) await t(text, 'in', left);
+    assert.equal(summaries().length, 0);
+  });
+  const lastPart = calls.at(-1);
+  await t('继续', 'in', left);
+  assert.equal(summaries().length, 1);
+  assert.deepEqual(lastPart.messages.slice(1, -1), parts.slice(3, 5).flatMap((text) => userInput(text, 'Check')));
+  assert.deepEqual(JSON.parse(summaries()[0].messages.at(-1).content).conversation,
+    parts.slice(0, 4).map((text) => ['user', text]));
+  assert.deepEqual(calls.at(-1).messages.slice(2, -1), parts.slice(4).flatMap((text) => userInput(text, 'Check')));
+  assertBounded(calls, 1024);
+  t.close();
 });
 
 test('native text replaces old context directly, with a stable prefix and no summarization call', async () => {
@@ -99,10 +178,11 @@ test('native text replaces old context directly, with a stable prefix and no sum
   assert.doesNotMatch(JSON.stringify(calls[3]), /source project/);
 });
 
-test('Codex completion without a summary defers one request, excludes metadata, history reads and new input', async () => {
+test('Codex completion without a summary defers one request, excludes metadata, history reads and new input', async (test) => {
   const { t, summaries, calls } = fixture();
+  const notices = test.mock.method(t, 'compact');
   const adapter = createCodex({ translate: t, failureText: 'error' });
-  await t(older('旧消息 `mySecretFn`'), 'in', left);
+  await t(older('旧消息 `mySecretFn`', '仍在处理中'), 'in', left);
   const marker = {
     method: 'item/completed',
     params: {
@@ -119,7 +199,9 @@ test('Codex completion without a summary defers one request, excludes metadata, 
   });
   await t('仍在处理中', 'in', left);
   assert.equal(summaries().length, 0);
+  assert.equal(notices.mock.callCount(), 0);
   assert.deepEqual(await adapter.output(structuredClone(marker)), marker);
+  assert.deepEqual(notices.mock.calls[0].arguments, ['left', { eventId: 'c', summary: undefined }]);
   assert.equal(summaries().length, 0);
   await t('下一轮', 'in', left);
   assert.equal(summaries().length, 1);
@@ -127,7 +209,7 @@ test('Codex completion without a summary defers one request, excludes metadata, 
   assert.match(text, /旧消息/);
   assert.doesNotMatch(text, /Check|mySecretFn|opaque-value|hidden-tool|下一轮|仍在处理中/);
   assert.match(JSON.stringify(calls.at(-1)), /ledger is a database/);
-  assert.deepEqual(calls.at(-1).messages.slice(2, -1), exchange('仍在处理中'));
+  assert.deepEqual(calls.at(-1).messages.slice(2, -1), userInput('仍在处理中', 'Check'));
   await adapter.output(marker);
   await t('后续', 'in', left);
   assert.equal(summaries().length, 1);
@@ -212,9 +294,11 @@ test('summary failure preserves a local safety window, no loop or original fallb
 test('a safety limit still bounds history without an agent signal and summary requests are rare', async () => {
   const a = fixture({ context: { maxChars: 1024 } });
   for (let i = 0; i < 52; i++) await a.t('测试' + 'A'.repeat(65), 'in', left);
-  assert.ok(a.summaries().length >= 3 && a.summaries().length < 6);
+  // Thirteen 80-character pairs fill the window, then six fit beside the summary.
+  assert.equal(a.summaries().length, 6);
   assert.match(JSON.stringify(a.summaries()[1]), /ledger is a database/);
   assert.equal(a.calls.length, 52 + a.summaries().length);
+  assertBounded(a.calls, 1024);
 });
 test('existing local mode keeps no hook and makes no billable extra calls', async () => {
   const a = fixture({ context: { compaction: 'local', maxChars: 1024 } });
@@ -258,8 +342,9 @@ test('Claude PostCompact through the CLI returns only the private acknowledgemen
   assert.doesNotMatch(JSON.stringify(api.events), /local-cb/);
 });
 
-test('Claude boundary without a hook schedules summary and other callback IDs stay untouched', async () => {
+test('Claude boundary without a hook schedules summary and other callback IDs stay untouched', async (test) => {
   const a = fixture();
+  const notices = test.mock.method(a.t, 'compact');
   const c = createClaude({ translate: a.t });
   await a.t(older('上次'), 'in', left);
   const other = {
@@ -272,13 +357,16 @@ test('Claude boundary without a hook schedules summary and other callback IDs st
     },
   };
   assert.deepEqual(await c.output(structuredClone(other)), other);
+  assert.equal(notices.mock.callCount(), 0);
   await c.output({ type: 'system', subtype: 'compact_boundary', session_id: 'left', uuid: 'u' });
+  assert.deepEqual(notices.mock.calls[0].arguments, ['left', { eventId: 'u', summary: undefined }]);
   await a.t('继续', 'in', left);
   assert.equal(a.summaries().length, 1);
   assert.doesNotMatch(JSON.stringify(a.calls), /secret-value/);
 });
-test('ACP explicit summary chunks are used directly and a later empty event requests a summary', async () => {
+test('ACP explicit summary chunks are used directly and a later empty event requests a summary', async (test) => {
   const a = fixture();
+  const notices = test.mock.method(a.t, 'compact');
   const acp = createAntigravity({ translate: a.t });
   const update = (sessionUpdate, compactionId, patch) =>
     acp.output({
@@ -294,6 +382,7 @@ test('ACP explicit summary chunks are used directly and a later empty event requ
   assert.match(JSON.stringify(a.calls.at(-1)), /basket is a queue/);
   assert.equal(a.summaries().length, 0);
   await update('compaction_update', 'second', { status: 'completed' });
+  assert.deepEqual(notices.mock.calls.map(({ arguments: [, event] }) => event.eventId), ['first', 'second']);
   await a.t('继续', 'in', left);
   assert.equal(a.summaries().length, 1);
   assert.match(JSON.stringify(a.summaries()), /basket is a queue/);
@@ -310,10 +399,11 @@ test('a fresh hook can initialize an empty session; subsequent native memory is 
   assert.match(text, /red/);
   assert.doesNotMatch(text, /green|问题/);
 });
-test('Codex accepts the legacy notification but ignores failed and incomplete items', async () => {
+test('Codex accepts the legacy notification but ignores failed and incomplete items', async (test) => {
   const a = fixture();
+  const notices = test.mock.method(a.t, 'compact');
   const c = createCodex({ translate: a.t });
-  await a.t(older('旧消息'), 'in', left);
+  await a.t(older('旧消息', '检查'), 'in', left);
   for (const status of ['inProgress', 'errored', 'failed', 'cancelled', 'interrupted']) {
     await c.output({
       method: 'item/completed',
@@ -322,7 +412,9 @@ test('Codex accepts the legacy notification but ignores failed and incomplete it
   }
   await a.t('检查', 'in', left);
   assert.equal(a.summaries().length, 0);
+  assert.equal(notices.mock.callCount(), 0);
   await c.output({ method: 'thread/compacted', params: { threadId: 'left', turnId: 'accepted' } });
+  assert.deepEqual(notices.mock.calls[0].arguments, ['left', { eventId: 'legacy:accepted', summary: undefined }]);
   await a.t('再检查', 'in', left);
   assert.equal(a.summaries().length, 1);
 });
@@ -375,7 +467,7 @@ test('two processes sharing the same session never issue competing summary reque
   }
   await request;
   await b.t('继续', 'in', left);
-  assert.deepEqual(b.calls.at(-1).messages.slice(2, -1), ['同时', '问题'].flatMap(exchange));
+  assert.deepEqual(b.calls.at(-1).messages.slice(2, -1), ['同时', '问题'].flatMap((text) => userInput(text, 'Check')));
   const final = read();
   assert.equal(final.claimUntil, undefined);
   assert.equal(final.pending, undefined);
@@ -383,6 +475,7 @@ test('two processes sharing the same session never issue competing summary reque
   assert.equal(final.summary, 'Correct summary.');
   assert.match(JSON.stringify(b.calls), /Correct summary/);
   assert.equal(a.summaries().length + b.summaries().length, 1);
+  assertBounded([...a.calls, ...b.calls], 2048);
   a.t.close();
   b.t.close();
 });
@@ -426,7 +519,7 @@ test('a prompt rejected halfway through cannot roll back an already-paid compact
       return 'Go';
     },
   });
-  await a.t(older('已有历史'), 'in', left);
+  await a.t('已有历史'.padEnd(2048 - 'Go'.length - 8, '测'), 'in', left);
   await a.t.compact('left', { eventId: 'once' });
   await assert.rejects(
     a.t.atomic('left', async () => {
@@ -471,7 +564,8 @@ test('locked notices and failed claim writes never block translation or start a 
   await a.t('解锁', 'in', left);
   assert.equal(a.summaries().length, 1);
   assert.doesNotMatch(JSON.stringify(a.summaries()), /仍可翻译/);
-  assert.deepEqual(a.calls.at(-1).messages.slice(2, -1), exchange('仍可翻译'));
+  assertBounded(a.calls, 2048);
+  assert.deepEqual(a.calls.at(-1).messages.slice(2, -1), userInput('仍可翻译', 'Check'));
 });
 
 test('two wrappers reading the same pending snapshot must win the claim before paying', async (test) => {
@@ -491,5 +585,5 @@ test('two wrappers reading the same pending snapshot must win the claim before p
   assert.equal(b.summaries().length, 0);
   const prefix = b.calls.at(-1).messages.slice(1, -1);
   assert.match(prefix[0].content, /ledger is a database/);
-  assert.deepEqual(prefix.slice(1), ['先完成', '稍后'].flatMap(exchange));
+  assert.deepEqual(prefix.slice(1), ['先完成', '稍后'].flatMap((text) => userInput(text, 'Check')));
 });

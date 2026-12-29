@@ -8,7 +8,7 @@ import { protect, separateMedia, media, rebind, earlierDisplay, PartialDisplayEr
 import { commandPrefix, splitEnvelope } from './envelope.mjs';
 import { translateSection } from './delegated.mjs';
 import { splitCitations } from './citations.mjs';
-import { standalone, finalRequest } from './rules.mjs';
+import { standalone, finalRequest, toAgent } from './rules.mjs';
 import { splitUnits, needsTranslation, pool } from './units.mjs';
 import { languages } from './config.mjs';
 
@@ -23,10 +23,18 @@ export class TranslationUnavailable extends Error {
     this.reason = reason;
   }
 }
+const streaming = { stream: true, stream_options: { include_usage: true } };
 const accountFaults = { 401: 'access', 402: 'balance', 403: 'access' };
 
 export const failureText = '【译文暂不可用，请稍后重试】';
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A code block can be the entire message. Standalone inline literals
+// still need no translation.
+function prose(text, guard) {
+  return /\p{L}/u.test(guard.prose) ? guard.prose : text.replace(media, '').replace(/(?<!`)`[^`\n]+`(?!`)/g, '');
+}
+
 async function readReply(response, observe, progress) {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
@@ -37,12 +45,13 @@ async function readReply(response, observe, progress) {
     throw error;
   }
   const decoder = new TextDecoder('utf-8', { fatal: true });
-  let total = 0, buffer = '', content = '', finish, json;
+  let buffer = '', content = '', finish, json;
   for await (const part of response.body) {
-    total += part.byteLength;
-    if (total > 512 * 1024) throw new Error('response too large');
     const chunk = decoder.decode(part, { stream: true });
     buffer += chunk;
+    // Limit what is kept. A stream wraps every token in about 300 bytes, so
+    // counting those would refuse a complete answer of 7,000 characters.
+    if (buffer.length + content.length > 512 * 1024) throw new Error('response too large');
     // Some compatible servers return JSON even for a streaming request.
     if (json === undefined && chunk.trimStart()) json = chunk.trimStart()[0] === '{';
     if (json || !chunk.includes('\n')) continue;
@@ -82,7 +91,7 @@ function complete(finish, content) {
 // Aborting one HTTP/2 stream can leave fetch retrying on the same stalled
 // connection. Node's HTTPS client uses a separate HTTP/1.1 pool, honors its
 // configured proxy and never follows redirects. Keep the same response limits.
-function retryDeepSeekInput(url, { method, headers, body, signal }) {
+function deepSeekHttps(url, { method, headers, body, signal }) {
   return new Promise((resolve, reject) => {
     const req = httpsRequest(url, {
       method, signal, headers: { ...headers, connection: 'close', 'accept-encoding': 'identity' },
@@ -121,32 +130,43 @@ export function makeTranslator(settings, fetchImpl) {
   // A failed reply can fall back to the original, but an input cannot.
   // Give the next input its own opportunity to recover.
   const outageUntil = { input: 0, output: 0 };
+  let httpsUntil = 0;
   const closing = new AbortController();
   async function request(messages, options, kind = 'summary', signal, stream) {
     const chat = kind === 'input' || kind === 'output';
-    let transport = fetchImpl ?? fetch;
+    const separate = chat && deepseek && !fetchImpl;
+    // Streaming lets the start limit see that an answer is coming.
+    if (separate && kind === 'input') options = { ...streaming, ...options };
     for (let attempt = 0; ; attempt++) {
+      const transport = separate && Date.now() < httpsUntil ? deepSeekHttps : fetchImpl ?? fetch;
+      // Only cut a stalled pool short when a fresh connection can take over.
+      const startLimit = separate && transport === fetch && !attempt && Date.now() >= outageUntil[kind]
+        ? new AbortController()
+        : null;
       try {
-        const content = await requestOnce(messages, options, kind, signal, stream, transport);
+        const content = await requestOnce(messages, options, kind, signal, stream, transport, startLimit);
         if (chat) outageUntil[kind] = 0;
         return chat ? content : content.trim();
       } catch (error) {
+        const timeout = error.name === 'TimeoutError';
+        // Even a visible piece that cannot be retried can reveal a stalled pool.
+        if (timeout && separate) httpsUntil = Date.now() + 600000;
         if (!chat || stream?.piece.shown || error instanceof BadAnswer) throw error;
         if (closing.signal.aborted || signal?.aborted) throw new TranslationUnavailable();
-        const timeout = error.name === 'TimeoutError';
         if (attempt || error.permanent || Date.now() < outageUntil[kind]) {
           outageUntil[kind] = Date.now() + 20000;
           throw new TranslationUnavailable(timeout ? 'timeout' : error.reason);
         }
-        if (timeout && deepseek && kind === 'input' && !fetchImpl) transport = retryDeepSeekInput;
-        await wait(300);
+        if (!startLimit?.signal.aborted) await wait(300);
         if (closing.signal.aborted || signal?.aborted) throw new TranslationUnavailable();
       }
     }
   }
-  async function requestOnce(messages, options, kind, signal, stream, transport) {
+  async function requestOnce(messages, options, kind, signal, stream, transport, startLimit) {
     let metering,
       ok = false;
+    // The time to think varies a lot, and an input that times out is not sent.
+    const thinks = options?.thinking?.type === 'enabled';
     const start = performance.now();
     try {
       const content = await send(
@@ -162,9 +182,10 @@ export function makeTranslator(settings, fetchImpl) {
           ? timeoutMs
           : kind === 'suggestion'
             ? Math.min(timeoutMs, 5000)
-            : Math.min(60000, timeoutMs + messages.at(-1).content.length * 4),
+            : Math.min(60000, timeoutMs * (thinks ? 3 : 1) + messages.at(-1).content.length * 4),
         stream?.progress,
-        transport
+        transport,
+        startLimit
       );
       ok = true;
       return content;
@@ -182,17 +203,20 @@ export function makeTranslator(settings, fetchImpl) {
       }
     }
   }
-  async function send(messages, options, observe, signal, deadline, progress, transport) {
+  async function send(messages, options, observe, signal, deadline, progress, transport, startLimit) {
     const body = {
       model,
-      stream: !!progress,
-      ...(progress && { stream_options: { include_usage: true } }),
+      ...(progress ? streaming : { stream: false }),
       ...(deepseek ? { thinking: { type: 'disabled' } } : {}),
       messages,
       ...options,
     };
     const timeout = AbortSignal.timeout(deadline);
-    const combined = AbortSignal.any([closing.signal, timeout, ...(signal ? [signal] : [])]);
+    const combined = AbortSignal.any([closing.signal, timeout, signal, startLimit?.signal].filter(Boolean));
+    const timer = startLimit && setTimeout(
+      () => startLimit.abort(new DOMException('No response headers', 'TimeoutError')),
+      Math.min(5000, timeoutMs)
+    );
     let result;
     try {
       const response = await transport(url, {
@@ -202,8 +226,10 @@ export function makeTranslator(settings, fetchImpl) {
         body: JSON.stringify(body),
         signal: combined,
       });
+      clearTimeout(timer);
       result = await readReply(response, observe, progress);
     } catch (error) {
+      clearTimeout(timer);
       // HTTPS and fetch may wrap the same deadline as AbortError mid-body.
       combined.throwIfAborted();
       throw error;
@@ -213,10 +239,13 @@ export function makeTranslator(settings, fetchImpl) {
   }
   // Store the exact exchanges before any display repairs. With context,
   // reply parts extend the last answer. Input parts share the same prefix.
-  async function translateUnits(source, lang, history, inbound, signal, stream) {
+  async function translateUnits(source, lang, history, inbound, signal, stream, restore) {
     const units = splitUnits(source);
     const sent = [];
     const messages = history || [{ role: 'system', content: standalone(lang) }];
+    // Finding what a hasty message means takes a moment of thought. The replies
+    // of the agent are finished text and appear without that delay.
+    const options = inbound && history && deepseek ? { thinking: { type: 'enabled' } } : undefined;
     let failure;
     // A translator drops the whitespace around a part. Where this wrapper cut
     // the text, that whitespace separates two lines or indents the next one.
@@ -231,11 +260,15 @@ export function makeTranslator(settings, fetchImpl) {
         if (stream) stream.previous += part;
         return;
       }
+      if (inbound && units.length > 1 && !needsTranslation(prose(restore(part), protect(part)), true, modelLanguage)) {
+        sent[i] = [part, part];
+        return;
+      }
       signal?.throwIfAborted();
       if (stream) stream.joined = (answer) => joined(i, answer, false);
-      const user = { role: 'user', content: history ? finalRequest(lang, part) : part };
+      const user = { role: 'user', content: !history ? part : inbound ? toAgent(part) : finalRequest(lang, part) };
       try {
-        const answer = await request([...messages, user], undefined, inbound ? 'input' : 'output', signal, stream);
+        const answer = await request([...messages, user], options, inbound ? 'input' : 'output', signal, stream);
         sent[i] = [part, answer];
         if (stream) stream.previous += joined(i, answer);
         if (history && !inbound) messages.push(user, { role: 'assistant', content: answer });
@@ -270,8 +303,10 @@ export function makeTranslator(settings, fetchImpl) {
     if (envelope) return envelope(gap, (slots) => translateFields(slots, dir, meta, tx));
     const cited = inbound ? splitCitations(text) : null;
     if (cited) {
-      const head = await gap(cited.head);
+      // The user's words refer to the quotes, so the quotes come first in the
+      // conversation the translator reads.
       const values = await translateFields(cited.slots, dir, meta, tx);
+      const head = await gap(cited.head);
       return head + cited.render(values) + (await gap(cited.tail));
     }
     const { source: body, restore } = separateMedia(text);
@@ -319,10 +354,7 @@ export function makeTranslator(settings, fetchImpl) {
       }
     }
     const live = tx && !meta.replay;
-    // A code block can be the entire message. Standalone inline literals
-    // still need no translation.
-    const prose = /\p{L}/u.test(guard.prose) ? guard.prose : text.replace(media, '').replace(/(?<!`)`[^`\n]+`(?!`)/g, '');
-    const bypass = !needsTranslation(prose, inbound, modelLanguage);
+    const bypass = !needsTranslation(prose(text, guard), inbound, modelLanguage);
     if (live && !tx.draft?.length) {
       if (follow) await follow.before(tx);
       else compact(tx.state, settings.context.maxChars);
@@ -336,8 +368,8 @@ export function makeTranslator(settings, fetchImpl) {
       }
       return inbound || meta.user ? text : restore(guard.restore(guard.masked, { display }));
     }
-    const history = live && prefix(tx.state, { draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
-    const piece = meta.piece?.preview && meta.piece;
+    const history = live && prefix(tx.state, { inbound, draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
+    const piece = !inbound && meta.piece?.preview ? meta.piece : undefined;
     const stream = piece && {
       piece,
       previous: '',
@@ -352,7 +384,7 @@ export function makeTranslator(settings, fetchImpl) {
     };
     let target, sent, result;
     try {
-      const units = await translateUnits(source, lang, history, inbound, meta.signal, stream);
+      const units = await translateUnits(source, lang, history, inbound, meta.signal, stream, restore);
       ({ target, sent } = units);
       result = render(target);
       if (units.failure) throw new PartialDisplayError(result, units.failure.reason);

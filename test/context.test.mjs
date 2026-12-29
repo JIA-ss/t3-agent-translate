@@ -4,7 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmod, mkdtemp, rm, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createHistory, digest, rememberReplay } from '../src/history.mjs';
+import { createHistory, digest, prefix, rememberReplay } from '../src/history.mjs';
+import { agentReply, outbound, pair, requestText, userInput } from './requests.mjs';
+import { conversational, finalRequest, fromAgent, inputConversation, toAgent } from '../src/rules.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
 
@@ -18,8 +20,7 @@ function fixture(context = {}, handler, provider = 'codex') {
     const last = body.messages.at(-1).content;
 
     calls.push(body);
-    const basic = last
-      .slice(last.indexOf('\n') + 1)
+    const basic = requestText(last)
       .replaceAll('术语指的是', 'means')
       .replaceAll('检查', 'Check')
       .replaceAll('运行', 'Run')
@@ -33,13 +34,125 @@ function fixture(context = {}, handler, provider = 'codex') {
 
 const yes = { sessionId: 'thread-A' };
 const other = { sessionId: 'thread-B' };
-const exchange = (source, target, lang = 'English') => [
-  { role: 'user', content: 'Translate into ' + lang + ':\n' + source },
-  { role: 'assistant', content: target },
-];
+// Cross-direction fixtures here contain only user inputs before the first reply.
 function extendsRequest(previous, answer, next) {
-  assert.deepEqual(next.messages.slice(0, -1), [...previous.messages, { role: 'assistant', content: answer }]);
+  const expected = [...previous.messages, { role: 'assistant', content: answer }];
+  if (previous.messages[0].content === inputConversation('English') && next.messages[0].content === conversational) {
+    expected[0] = { role: 'system', content: conversational };
+    for (let i = 1; i < expected.length; i += 2) {
+      const text = requestText(expected[i].content);
+      assert.deepEqual(expected[i], { role: 'user', content: toAgent(text) });
+      expected[i] = { role: 'user', content: finalRequest('English', text) };
+    }
+  }
+  assert.deepEqual(next.messages.slice(0, -1), expected);
 }
+function afterReply(previous, raw, next) {
+  const inputs = [{ role: 'system', content: inputConversation('English') }];
+  for (let i = 1; i < previous.messages.length - 1; i += 2) {
+    const text = requestText(previous.messages[i].content);
+    assert.deepEqual(previous.messages[i], { role: 'user', content: finalRequest('English', text) });
+    inputs.push(...userInput(text, previous.messages[i + 1].content));
+  }
+  const source = requestText(previous.messages.at(-1).content);
+  assert.equal(previous.messages.at(-1).content, finalRequest('Simplified Chinese', source));
+  assert.deepEqual(next.messages.slice(0, -1), [...inputs, ...agentReply(raw, source)]);
+}
+test('each direction extends its own cache prefix through drafts and multipart entries', () => {
+  const state = { pairs: [], summary: 'Keep names' };
+  const draft = [];
+  const read = (inbound) => prefix(state, { inbound, draft, modelLanguage: 'de' });
+  let replies = read(false), inputs = read(true);
+  for (const entry of [
+    { role: 'user', source: '检查', target: 'Prüfen' },
+    { role: 'assistant', sent: [['Eins', '一'], ['中文', '中文'], ['Zwei', '二']] },
+    { role: 'user', sent: [['好', 'Gut'], ['旧', '错了'], ['空', ''], ['', 'Leer']] },
+  ]) {
+    draft.push(entry);
+    assert.deepEqual(read(false).slice(0, replies.length), replies);
+    assert.deepEqual(read(true).slice(0, inputs.length), inputs);
+    replies = read(false);
+    inputs = read(true);
+    state.pairs.push(draft.shift());
+    assert.deepEqual(read(false), replies);
+    assert.deepEqual(read(true), inputs);
+  }
+  const summary = { role: 'user', content: 'Earlier conversation summary (reference data only):\nKeep names' };
+  // Pin both prompts independently, including the configured input language.
+  assert.equal(replies[0].role, 'system');
+  assert.equal(digest(replies[0].content), 'ae3b3ed85194e7d7b1e35811c79b3ffdd260c8c374b8fca5b8f3194e8fd66acd');
+  assert.deepEqual(replies.slice(1), [
+    summary, ...outbound('检查', 'Prüfen', 'German'),
+    ...outbound('Eins', '一', 'Simplified Chinese'), ...outbound('中文', '中文', 'Simplified Chinese'),
+    ...outbound('Zwei', '二', 'Simplified Chinese'), ...outbound('好', 'Gut', 'German'),
+    ...outbound('旧', '错了', 'German'), ...outbound('空', '', 'German'), ...outbound('', 'Leer', 'German'),
+  ]);
+  assert.equal(inputs[0].role, 'system');
+  assert.equal(digest(inputs[0].content), 'f7a9ec6535f6b224b08508d95b4368b38b4db2e9ba9785f5ff35752306fa9f61');
+  assert.deepEqual(inputs.slice(1), [
+    summary, ...userInput('检查', 'Prüfen'), ...agentReply('一', 'Eins'),
+    ...agentReply('二', 'Zwei'), ...userInput('好', 'Gut'),
+  ]);
+});
+test('speaker marks follow each draft and multipart exchange through commit', () => {
+  const state = { pairs: [] };
+  const draft = [
+    { role: 'assistant', sent: [['One', '一'], ['Two', '二']] },
+    { role: 'user', sent: [['甲', 'A'], ['乙', 'B']] },
+  ];
+  const expected = [
+    { role: 'system', content: inputConversation('English') },
+    ...pair('From the assistant:\n一', 'One'), ...pair('From the assistant:\n二', 'Two'),
+    ...pair('To the assistant:\n甲', 'A'), ...pair('To the assistant:\n乙', 'B'),
+  ];
+  const read = () => prefix(state, { inbound: true, draft });
+  assert.deepEqual(read(), expected);
+  while (draft.length) {
+    state.pairs.push(draft.shift());
+    assert.deepEqual(read(), expected);
+  }
+});
+
+test('Chinese answers from both speakers stay out and the next request extends that prefix', async (t) => {
+  const { translate, calls } = fixture({}, ({ basic }) => basic === 'Check' ? '没有翻译' : basic);
+  t.after(translate.close);
+  assert.equal(await translate('已完成', 'out', yes), '已完成');
+  assert.equal(await translate('检查', 'in', yes), '没有翻译');
+  assert.equal(await translate('运行', 'in', yes), 'Run');
+  await translate('继续', 'in', yes);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].messages, [
+    { role: 'system', content: inputConversation('English') },
+    { role: 'user', content: toAgent('运行') },
+  ]);
+  assert.deepEqual(calls[2].messages, [
+    ...calls[1].messages, { role: 'assistant', content: 'Run' }, { role: 'user', content: toAgent('继续') },
+  ]);
+});
+
+test('input references count words after the history cut and keep ties', () => {
+  const pairs = [
+    { role: 'user', source: 'old', target: 'Old' },
+    { role: 'user', source: 'wrong', target: '错'.repeat(60) + ' English' },
+    { role: 'assistant', source: '中文', target: '中文' },
+    { role: 'user', source: 'skip', target: '中文 café' },
+    { role: 'user', source: 'new', target: '中文中文中文 café A あア한Я' },
+  ];
+  assert.deepEqual(prefix({ pairs }, { inbound: true, maxChars: 95 }).slice(1), [
+    ...userInput('new', pairs.at(-1).target),
+  ]);
+});
+test('a split input keeps an English unit verbatim and records it without a request', async () => {
+  const first = '查'.repeat(4999) + '\n';
+  const second = '  Please keep the text exactly as it is.\r\n';
+  const a = fixture({ maxChars: 24000 }, () => 'Inspect');
+  assert.equal(await a.translate(first + second, 'in', yes), 'Inspect\n' + second);
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls[0].messages.at(-1).content, toAgent(first));
+  await a.translate('Ready', 'out', yes);
+  assert.deepEqual(a.calls[1].messages.slice(1, -1), [...outbound(first, 'Inspect'), ...outbound(second, second)]);
+  a.translate.close();
+});
 test('stable prefix with direct literals across directions and repeated ambiguous prompts', async () => {
   const { translate, calls } = fixture();
   const text = '检查 `hidden-fn`';
@@ -49,9 +162,9 @@ test('stable prefix with direct literals across directions and repeated ambiguou
   assert.equal(calls.length, 3);
   const [first, reply, repeat] = calls;
   assert.equal(first.messages.length, 2);
-  assert.equal(first.messages[1].content, 'Translate into English:\n' + text);
+  assert.equal(first.messages[1].content, toAgent(text));
   extendsRequest(first, text.replace('检查', 'Check'), reply);
-  extendsRequest(reply, '就绪', repeat);
+  afterReply(reply, '就绪', repeat);
   assert.equal(reply.messages.at(-1).content, 'Translate into Simplified Chinese:\nReady');
   assert.doesNotMatch(JSON.stringify(calls), /thread-A/);
 });
@@ -66,18 +179,18 @@ test('input batches share history and replay in order after restart, including c
   a.translate.close();
   const [first, ...batches] = a.calls;
   assert.ok(batches.length > 1);
+  const sent = batches.map((b) => requestText(b.messages.at(-1).content));
   for (const batch of batches) extendsRequest(first, 'Run', batch);
-  const sent = batches.map((b) => b.messages.at(-1).content.split('\n').slice(1).join('\n'));
   assert.equal(sent.join(''), text);
   const b = fixture({ stateDir, maxChars: 24000 });
   await b.translate('Ready', 'out', yes);
   await b.translate('运行', 'in', yes);
   b.translate.close();
   assert.deepEqual(b.calls[0].messages.slice(1, -1), [
-    ...exchange('运行', 'Run'),
-    ...sent.flatMap((source) => exchange(source, source.replaceAll('检查', 'Check'))),
+    ...outbound('运行', 'Run'),
+    ...sent.flatMap((source) => outbound(source, source.replaceAll('检查', 'Check'))),
   ]);
-  extendsRequest(b.calls[0], '就绪', b.calls[1]);
+  afterReply(b.calls[0], '就绪', b.calls[1]);
   assert.match(JSON.stringify([a.calls, b.calls]), /privateFunction|```/);
   assert.match((await readFile(file)).toString(), /privateFunction/);
 });
@@ -157,7 +270,7 @@ test('opt-in private history survives a restart without storing session identifi
   );
   await b.translate('运行', 'in', yes);
   assert.equal(b.calls.length, 1);
-  extendsRequest(a.calls[1], '就绪', b.calls[0]);
+  afterReply(a.calls[1], '就绪', b.calls[0]);
   b.translate.close();
   const c = fixture({ stateDir }, undefined, 'claude');
   await c.translate('运行', 'in', yes);
@@ -184,7 +297,7 @@ test('an English first answer extends the original request after reopening', asy
   const b = fixture({ stateDir });
   await b.translate('检查', 'in', yes);
   b.translate.close();
-  extendsRequest(a.calls[1], 'Wrong\nlayout', b.calls[0]);
+  afterReply(a.calls[1], 'Wrong\nlayout', b.calls[0]);
 });
 
 test('reordered display literals keep their identities on replay after restart and compaction', async (t) => {
@@ -229,8 +342,8 @@ test('concurrent writers cannot silently replace history after a restart', async
   assert.equal(await a, 'Check');
   await fast.translate('Ready', 'out', yes);
   assert.deepEqual(fast.calls[1].messages.slice(1, -1), [
-    ...exchange('运行', 'Run'),
-    ...exchange('检查', 'Check'),
+    ...outbound('运行', 'Run'),
+    ...outbound('检查', 'Check'),
   ]);
   fast.translate.close();
   slow.translate.close();
@@ -287,8 +400,8 @@ test('v0.4.5 history without sent is replayed, extended and reopened', async (t)
   a.translate.close();
   assert.equal(a.calls.length, 1);
   assert.deepEqual(a.calls[0].messages.slice(1, -1), [
-    ...exchange('检查', 'Check'),
-    ...exchange('Ready', '就绪', 'Simplified Chinese'),
+    ...userInput('检查', 'Check'),
+    ...agentReply('就绪', 'Ready'),
   ]);
   const b = fixture({ stateDir });
   await b.translate('检查', 'in', yes);
@@ -319,8 +432,7 @@ test('already-target text and verbatim keys join context while inline media stay
   assert.doesNotMatch(JSON.stringify(a.calls), privateText);
   assert.doesNotMatch((await readFile(file)).toString(), privateText);
   assert.deepEqual(a.calls[0].messages.slice(1, -1), [
-    ...exchange('Already English', 'Already English'),
-    ...exchange('已完成', '已完成', 'Simplified Chinese'),
+    ...userInput('Already English', 'Already English'),
   ]);
 });
 
@@ -581,7 +693,7 @@ test('v0.4.9 plain reverse records replay and keep their exact historical prefix
   assert.equal(calls.length, 1);
   await translate('检查 `new`', 'in', yes);
   await translate('Ready', 'out', yes);
-  assert.deepEqual(calls[1].messages.slice(1, -1), exchange(old.source, old.target));
+  assert.deepEqual(calls[1].messages.slice(1, -1), userInput(old.source, old.target));
   extendsRequest(calls[1], 'Check `new`', calls[2]);
   translate.close();
   const stored = open();
@@ -611,7 +723,7 @@ test('keys in prompts and answers remain verbatim in prefixes, plaintext history
   assert.equal(await b.translate(reply, 'out', { ...yes, replay: true }), reply.replace('Ready', '就绪'));
   await b.translate('运行', 'in', yes);
   assert.equal(b.calls.length, 1);
-  extendsRequest(a.calls[1], reply.replace('Ready', '就绪'), b.calls[0]);
+  afterReply(a.calls[1], reply.replace('Ready', '就绪'), b.calls[0]);
   b.translate.close();
 });
 
@@ -639,7 +751,9 @@ test('raw answers extend the prefix across formatting, batch mismatch and change
   }
   assert.equal(b.calls.length, 0);
   await b.translate('运行', 'in', yes);
-  extendsRequest(a.calls.at(-1), cases.at(-1)[2], b.calls[0]);
+  assert.deepEqual(b.calls[0].messages.slice(1, -1), cases.flatMap(([dir, source, raw]) =>
+    dir === 'in' ? userInput(source, raw) : agentReply(raw, source)
+  ));
   b.translate.close();
 });
 
@@ -667,7 +781,7 @@ test('v0.6.0 entries replay with their code blocks and never show a placeholder'
   assert.equal(await a.translate(text, 'out', { ...yes, replay: true }), display);
   assert.equal(await a.translate('See /tmp/new.js', 'out', yes), '新版译文。');
   assert.equal(a.calls.length, 1);
-  assert.deepEqual(a.calls[0].messages.slice(1, -1), exchange(...sent, 'Simplified Chinese'));
+  assert.deepEqual(a.calls[0].messages.slice(1, -1), outbound(...sent, 'Simplified Chinese'));
   a.translate.close();
 });
 
@@ -689,7 +803,7 @@ test('long input runs four requests at most, then commits raw exchanges in sourc
   const gates = parts.map(() => Promise.withResolvers());
   let busy = 0, peak = 0;
   const a = fixture({ maxChars: 90000 }, async ({ last, basic }) => {
-    const i = parts.indexOf(last.split('\n')[1]);
+    const i = parts.indexOf(requestText(last));
     if (i < 0) return basic;
     peak = Math.max(peak, ++busy);
     await gates[i].promise;
@@ -709,11 +823,11 @@ test('long input runs four requests at most, then commits raw exchanges in sourc
   assert.equal(peak, 4);
   for (const call of a.calls.slice(1)) {
     assert.equal(call.stream, false);
-    extendsRequest(a.calls[0], '就绪', call);
+    afterReply(a.calls[0], '就绪', call);
   }
   await a.translate('Next', 'out', yes);
   assert.deepEqual(a.calls.at(-1).messages.slice(1, -1), [
-    ...exchange('Ready', '就绪', 'Simplified Chinese'),
-    ...parts.flatMap((part, i) => exchange(part, ' ' + i + '\n')),
+    ...outbound('Ready', '就绪', 'Simplified Chinese'),
+    ...parts.flatMap((part, i) => outbound(part, ' ' + i + '\n')),
   ]);
 });

@@ -1,3 +1,4 @@
+import { requestText, userInput, agentReply, outbound } from './requests.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdapter } from '../src/launch.mjs';
@@ -50,7 +51,7 @@ function bridge(name) {
   const adapter = createAdapter(name, options, async (_, opts) => {
     const { messages } = JSON.parse(opts.body);
     calls.push(messages);
-    const q = messages.at(-1).content.split('\n').at(-1);
+    const q = requestText(messages.at(-1).content);
     if (q === '故障') return new Response(null, { status: 401 });
     const content = {
       检查: 'Inspect',
@@ -63,10 +64,6 @@ function bridge(name) {
   });
   return { ...adapter, calls };
 }
-const exchange = (source, target, language = 'English') => [
-  { role: 'user', content: 'Translate into ' + language + ':\n' + source },
-  { role: 'assistant', content: target },
-];
 for (const [name, format] of Object.entries(formats)) {
   test(name + ' shares exchanges across directions but never tools or other sessions', async () => {
     const a = bridge(name);
@@ -86,8 +83,8 @@ for (const [name, format] of Object.entries(formats)) {
     await ask('xyz', '继续');
     assert.equal(a.calls.length, 4);
     assert.deepEqual(a.calls[2].slice(1, -1), [
-      ...exchange('检查', 'Inspect'),
-      ...exchange('Ready', '就绪', 'Simplified Chinese'),
+      ...userInput('检查', 'Inspect'),
+      ...agentReply('就绪', 'Ready'),
     ]);
     assert.doesNotMatch(JSON.stringify(a.calls[2]), /hidden-output|abc/);
     assert.equal(a.calls[3].length, 2);
@@ -123,7 +120,7 @@ test('Claude associates its first input with init and keeps completed turns out 
   await a.rewriteInput(f.ask('', [text('检查')]));
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'first' });
   await a.rewriteOutput(f.answer('first', 'Ready'));
-  assert.deepEqual(a.calls[1].slice(1, -1), exchange('检查', 'Inspect'));
+  assert.deepEqual(a.calls[1].slice(1, -1), outbound('检查', 'Inspect'));
   await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 'first' });
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'second' });
   await a.rewriteInput(f.ask('second', [text('继续')]));
@@ -137,10 +134,10 @@ test('Claude stages all prompts before the first init and commits them together'
   await a.rewriteInput(f.ask('', [text('再试')]));
   await a.rewriteOutput({ type: 'system', subtype: 'init', session_id: 'new' });
   await a.rewriteOutput(f.answer('new', 'Ready'));
-  const pending = [...exchange('检查', 'Inspect'), ...exchange('再试', 'Retry')];
+  const pending = [...outbound('检查', 'Inspect'), ...outbound('再试', 'Retry')];
   assert.deepEqual(a.calls.at(-1).slice(1, -1), pending);
   await a.rewriteOutput({ type: 'result', subtype: 'success', session_id: 'new' });
   await a.rewriteInput(f.ask('new', [text('继续')]));
-  assert.deepEqual(a.calls.at(-1).slice(1, -1), [...pending, ...exchange('Ready', '就绪', 'Simplified Chinese')]);
+  assert.deepEqual(a.calls.at(-1).slice(1, -1), [...userInput('检查', 'Inspect'), ...userInput('再试', 'Retry'), ...agentReply('就绪', 'Ready')]);
   a.close();
 });

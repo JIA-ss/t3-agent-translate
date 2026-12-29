@@ -1,3 +1,4 @@
+import { displaySentMessage, failedTool, t3Servers } from './sent-message.mjs';
 import { displayFields, translateAnswer } from './questions.mjs';
 import { translatePrompt, translateSection } from './delegated.mjs';
 import { evidenceOnly } from './envelope.mjs';
@@ -126,8 +127,39 @@ function createMessageState() {
   };
 }
 
+function terminalSend(command) {
+  if (Array.isArray(command)) command = command.filter((part) => typeof part === 'string').join(' ');
+  if (typeof command !== 'string') return false;
+  let end;
+  for (const line of command.split('\n')) {
+    if (end) {
+      if (line.trim() === end) end = undefined;
+      continue;
+    }
+    if (line.trimStart().startsWith('#')) continue;
+    end = /<<-?\s*['"\\]?([^\s'"\\<>;&|()]+)/.exec(line)?.[1];
+    const call = /(?:^|[\s"'=])acp-mcp-call[\s"']+([\w.-]+)(?!\S)/.exec(line);
+    if (call) return call[1] === 'send_to_user';
+  }
+  return false;
+}
+
+function displayToolName({ title, kind, rawInput, command }) {
+  if (title === 'Run update_steps' && (kind == null || kind === 'other')) return 'steps';
+  const direct = /^Run(?:ning)? mcp_(t3[-_]?code)_(send_to_user|tool_call)\??$/.exec(title);
+  const tool = direct?.[2] ?? rawInput?.ToolName;
+  if (tool) {
+    if (!t3Servers.has(direct?.[1] ?? rawInput.ServerName)) return;
+    const input = direct ? rawInput : rawInput.Arguments;
+    if (tool === 'send_to_user' || (tool === 'tool_call' && input?.name === 'send_to_user')) return 'send';
+  } else if ([rawInput?.CommandLine, rawInput?.command, command, title].some(terminalSend)) return 'send';
+}
+
 function createSessionState() {
   return {
+    tools: new Map(),
+    terminals: new Map(),
+    display: createMessageState(),
     messages: new Map(), // messageId -> messageState
     unnamed: createMessageState(),
     compactions: new Map(), // compactionId -> compactionState
@@ -503,6 +535,28 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     return shown;
   }
 
+  async function showTool(update, sessionId, replay) {
+    const { toolCallId: id, rawInput, rawOutput } = update;
+    if (typeof id !== 'string' || !id) return;
+    const child = /^([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}):.+/i.exec(id)?.[1];
+    if (child && child.toLowerCase() !== sessionId?.toLowerCase()) return;
+    const session = getSession(sessionId ?? UNSCOPED_SESSION);
+    const previous = update.sessionUpdate === 'tool_call_update' && lruGet(session.tools, id);
+    const name = displayToolName(update) ?? previous?.name;
+    const linked = Array.isArray(update.content) ? update.content.filter((part) => part?.type === 'terminal') : [];
+    const terminals = linked.length ? linked.map((part) => part.terminalId) : previous?.terminals;
+    if (name || terminals?.length) lruSet(session.tools, id, { name, terminals }, 256);
+    else session.tools.delete(id);
+    const tool = name ?? (terminals?.some((key) => session.terminals.has(key)) ? 'send' : undefined);
+    if (failedTool(update)) return;
+    if (tool === 'steps' && Array.isArray(rawInput?.steps)) {
+      await displayFields(translate, rawInput.steps.map((step) => [step, 'title']), sessionId);
+    } else if (tool === 'send' && rawOutput != null) {
+      [update.rawOutput] = await displaySentMessage([rawOutput], async (text) =>
+        (await translateCoreOutCached(session.display, text, sessionId, replay)).text);
+    }
+  }
+
   async function showForm(msg) {
     const p = msg.params;
     const properties = p?.requestedSchema?.properties;
@@ -630,7 +684,20 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
     const update = msg.params.update;
     const kind = update.sessionUpdate;
 
+    // A terminal link can precede its command. Retain only the matching ids.
+    if (kind === 'terminal_update' && typeof update.terminalId === 'string' && update.command !== undefined) {
+      const { terminals } = getSession(sessionKey);
+      if (terminalSend(update.command)) lruSet(terminals, update.terminalId, true, 256);
+      else terminals.delete(update.terminalId);
+      return msg;
+    }
+
     if (kind === 'plan' || kind === 'plan_update') {
+      if (kind === 'plan_update' && update.plan?.type === 'markdown' && typeof update.plan.content === 'string') {
+        update.plan.content = await translateOutputTextBlock(getSession(sessionKey).display, update.plan.content,
+          { sessionId, replay });
+        return msg;
+      }
       const entries = kind === 'plan_update' ? update.plan?.entries : update.entries;
       if (Array.isArray(entries))
         await displayFields(
@@ -654,6 +721,7 @@ export function createAntigravity({ translate, failureText = DEFAULT_FAILURE_TEX
           session.messages.clear();
         }
       }
+      if (kind === 'tool_call' || kind === 'tool_call_update') await showTool(update, sessionId, replay);
       return msg;
     }
 

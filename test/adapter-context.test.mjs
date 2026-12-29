@@ -1,3 +1,4 @@
+import { requestText } from './requests.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAdapter } from '../src/launch.mjs';
@@ -13,7 +14,7 @@ function fixture(provider) {
   );
   const a = createAdapter(provider, { ...settings, provider }, async (_, init) => {
     const { messages } = JSON.parse(init.body);
-    const text = messages.at(-1).content.split('\n').slice(1).join('\n');
+    const text = requestText(messages.at(-1).content);
     calls.push({ text, messages });
     const content = /\p{Script=Han}/u.test(text)
       ? text.replace(/[\p{Script=Han}，。？]+/gu, 'Words')
