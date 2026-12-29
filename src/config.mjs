@@ -57,9 +57,12 @@ export function translatorSettings(value, key) {
     (typeof value.usageDir !== 'string' || !path.isAbsolute(value.usageDir))
   )
     throw Error('use an absolute usageDir');
+  if (value.notesDir !== undefined && (typeof value.notesDir !== 'string' || !path.isAbsolute(value.notesDir)))
+    throw Error('use an absolute notesDir');
   const deepseek = url.origin === 'https://api.deepseek.com';
   return {
     usageDir: value.usageDir,
+    notesDir: value.notesDir,
     suggestions: value.suggestions ?? 'translate',
     url: url.toString(),
     context: historyOptions(value.context, deepseek),

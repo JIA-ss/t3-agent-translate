@@ -1,6 +1,7 @@
 import { request as httpsRequest } from 'node:https';
 import { Readable } from 'node:stream';
 import { suggest } from './suggestions.mjs';
+import { createNotes } from './notes.mjs';
 import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
 import { createHistory, compact, prefix, digest, rememberReplay } from './history.mjs';
@@ -132,6 +133,12 @@ export function makeTranslator(settings, fetchImpl) {
   const outageUntil = { input: 0, output: 0 };
   let httpsUntil = 0;
   const closing = new AbortController();
+  const inputOptions = deepseek ? { thinking: { type: 'enabled' } } : undefined;
+  const notes = history && settings.notesDir && createNotes({
+    settings,
+    paused: () => closing.signal.aborted || Date.now() < Math.max(outageUntil.input, outageUntil.output),
+    ask: (messages) => request(messages, inputOptions, 'notes'),
+  });
   async function request(messages, options, kind = 'summary', signal, stream) {
     const chat = kind === 'input' || kind === 'output';
     const separate = chat && deepseek && !fetchImpl;
@@ -245,7 +252,7 @@ export function makeTranslator(settings, fetchImpl) {
     const messages = history || [{ role: 'system', content: standalone(lang) }];
     // Finding what a hasty message means takes a moment of thought. The replies
     // of the agent are finished text and appear without that delay.
-    const options = inbound && history && deepseek ? { thinking: { type: 'enabled' } } : undefined;
+    const options = inbound && history ? inputOptions : undefined;
     let failure;
     // A translator drops the whitespace around a part. Where this wrapper cut
     // the text, that whitespace separates two lines or indents the next one.
@@ -359,6 +366,7 @@ export function makeTranslator(settings, fetchImpl) {
       if (follow) await follow.before(tx);
       else compact(tx.state, settings.context.maxChars);
     }
+    if (live && inbound && notes) await notes.capture(tx);
     const transcript = tx?.draft || tx?.state.pairs;
     const role = inbound ? 'user' : 'assistant';
     if (bypass) {
@@ -368,7 +376,9 @@ export function makeTranslator(settings, fetchImpl) {
       }
       return inbound || meta.user ? text : restore(guard.restore(guard.masked, { display }));
     }
-    const history = live && prefix(tx.state, { inbound, draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage });
+    const history = live && prefix(tx.state, {
+      inbound, notes: notes ? tx.state.notes : null, draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage,
+    });
     const piece = !inbound && meta.piece?.preview ? meta.piece : undefined;
     const stream = piece && {
       piece,
@@ -445,10 +455,14 @@ export function makeTranslator(settings, fetchImpl) {
   const translate = async (text, dir, meta = {}) => {
     if (typeof text !== 'string') throw new Error('invalid text');
     if (history)
-      return history.use(meta.sessionId, (tx) => {
+      return history.use(meta.sessionId, async (tx) => {
         // An answer to a form belongs to the prompt that is still pending.
         if (tx && !meta.replay && (dir === 'out' || !tx.draft)) tx.draft = draftFor(meta.sessionId);
-        return run(text, dir, tx, meta);
+        const last = tx?.state.pairs.at(-1);
+        const result = await run(text, dir, tx, meta);
+        if (notes && tx && !tx.draft && dir === 'in' && !meta.replay && last !== tx.state.pairs.at(-1))
+          notes.accepted(tx);
+        return result;
       });
     const id = [dir, !!meta.user, !!meta.plain].join() + '\0' + text;
     if (cache.has(id)) return cache.get(id);
@@ -465,6 +479,7 @@ export function makeTranslator(settings, fetchImpl) {
       pending.delete(id);
     }
   };
+  if (notes && settings.provider !== 'claude') translate.cwd = notes.cwd;
   if (history)
     translate.remember = (sessionId, eventId, source, display) =>
       history.use(sessionId, (tx) => {
@@ -496,6 +511,10 @@ export function makeTranslator(settings, fetchImpl) {
           history.use(id, async (tx) => {
             if (!tx) return;
             if (follow) await follow.before(tx);
+            if (pending.state.notes && !tx.state.notes) {
+              tx.state.notes = pending.state.notes;
+              tx.dirty = true;
+            }
             if (pending.state.pairs.length && !activePrompts.has(id))
               activePrompts.set(id, pending.state.pairs);
           }),
@@ -525,6 +544,7 @@ export function makeTranslator(settings, fetchImpl) {
       if (activePrompts.get(sessionId) === draft) activePrompts.delete(sessionId);
       if (tx && accepted && draft.length) {
         for (const record of draft) tx.state.pairs.push(record);
+        if (draft.some((p) => p.role === 'user')) notes?.accepted(tx);
         tx.dirty = true;
       }
     });
@@ -542,6 +562,7 @@ export function makeTranslator(settings, fetchImpl) {
         const value = await fn();
         if (answer) {
           tx.state.pairs.push(...draft);
+          if (draft.length) notes?.accepted(tx);
           tx.dirty ||= draft.length > 0;
           return value;
         }
@@ -564,6 +585,7 @@ export function makeTranslator(settings, fetchImpl) {
         else activePrompts.delete(id);
         if (!accepted || !settled.length) return;
         tx.state.pairs.push(...settled);
+        notes?.accepted(tx, new Set(settled.filter((p) => p.role === 'user').map((p) => owners.get(p))).size);
         tx.dirty = true;
       });
     // The CLI can announce another session than the launch arguments named.

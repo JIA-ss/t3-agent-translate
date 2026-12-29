@@ -38,6 +38,7 @@ export function createCompaction({ history, settings, request }) {
   function install(state, summary) {
     rememberReplay(state, state.pairs.splice(0, outdated(state)));
     state.summary = summary;
+    delete state.notes;
     delete state.claimUntil;
     delete state.pending;
   }

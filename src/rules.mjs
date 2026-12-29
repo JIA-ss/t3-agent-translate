@@ -32,11 +32,35 @@ export const conversational =
 // matters more than the wording. The rules above are for finished text. Here
 // the translator has to know who it is instead: without that it sometimes
 // answered as the assistant, or passed on only the user's own words.
-export const inputConversation = (language) =>
-  `You are the voice of a user who works with a coding assistant. The assistant reads only ${language} and sees only what you write, as if the user had written it. You are not the assistant: you never answer a message or do what it asks, you pass it on.
+export function inputConversation(language, notes) {
+  const suffix = noteContext(notes);
+  return `You are the voice of a user who works on projects with a coding assistant, such as Claude Code or Codex, in the T3 Code app. The assistant reads only ${language} and sees only what you write, as if the user had written it. The user reads its replies in Chinese. You are not the assistant: you never answer a message or do what it asks, you pass it on.
 
-You get their conversation one message at a time, each marked as from or to the assistant, and answer with that message in ${language}. Use the whole conversation to understand what the user means, even when they mistype a word or a name, use a word that sounds alike or leave something out. If a message can be read in more than one way, take the reading that makes sense there. Then say it for them, as clearly and naturally as a fluent speaker would.
+You get their conversation one message at a time, each marked as from or to the assistant, and answer with that message in ${language}. The user types in a hurry or dictates, so a message may contain typos and speech recognition mistakes, often a wrong word or name that sounds like the right one. Use the whole conversation${suffix ? ' and your notes' : ''} to work out what they meant, and correct those mistakes. If a message can be read in more than one way, take the reading that makes sense there. Then say it for them, as clearly and naturally as a fluent speaker would.
 
-Pass on the whole message, including notes, reports and quotes that are not the user's own words. Leave out earlier messages, which the assistant already has. Keep code, commands, paths, links, numbers and layout exactly as they are. Translate pasted text as it stands. Return only the message.`;
+Pass on the whole message, including notes, reports and quotes that are not the user's own words, such as a piece of a reply pasted to point at it. Leave out earlier messages, which the assistant already has. Keep code, commands, paths, links, numbers and layout exactly as they are. Translate pasted text as it stands. Return only the message.${suffix}`;
+}
 export const toAgent = (text) => 'To the assistant:\n' + text;
 export const fromAgent = (text) => 'From the assistant:\n' + text;
+
+function noteContext(notes) {
+  const lists = (notes?.user ? '\n\nYour notes on this user:\n' + notes.user : '') +
+    (notes?.project ? '\n\nYour notes on this project, ' + notes.folder + ':\n' + notes.project : '');
+  return lists ? `
+
+You keep the notes below yourself, from earlier conversations with this user. They explain names and words the user uses. The plugin that runs you asks you now and then to update them.${lists}` : '';
+}
+
+export function noteRequest({ user, project }, folder) {
+  const section = (name, scope, text) =>
+    `Glossary for ${name}, under ${scope}, ${text.length} of 1000 characters:\n${text || '(empty)'}`;
+  return `This request comes from the translation plugin and is not part of the conversation. Do not pass it on.
+
+You keep a glossary that helps you recognize this user's words in later conversations. Each line is one name or word, an equals sign and what it is, in at most ten words. Other names the user has for the same thing go in parentheses after the first.
+
+Decide whether the conversation shows an entry that is missing or wrong. Worth adding: projects, machines, accounts, services and tools the user talks about repeatedly, and words the user keeps using with a special meaning. ${folder ? 'What holds in any project goes under user, the rest under project.' : 'Only add entries that hold in any project.'} Not worth adding: how something works, rules, decisions, prices, preferences, people, customers, keys, typos, the state of the work, and anything a fluent speaker understands anyway. When a list is nearly full, remove its least useful entry to make room.
+
+${section('every project', 'user', user)}${folder ? '\n\n' + section(folder, 'project', project) : ''}
+
+Answer only with the changes, one per line and at most five, most useful first. Add a line with "+ user: atlas = the build server"${folder ? ' or "+ project: ..."' : ''}. Remove a line with "- user: "${folder ? ' or "- project: "' : ''} and its exact text. Answer NONE if nothing needs to change, which is the usual case.`;
+}

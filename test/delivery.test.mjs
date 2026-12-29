@@ -289,7 +289,7 @@ test('a T3 delegation keeps its machine prefix but never submits it for translat
           }
     );
     assert.equal(provider === 'claude' ? out.message.content : out.params.input[0].text, note + 'Start');
-    assert.doesNotMatch(JSON.stringify(a.calls), /fixture-identifier|sub-agent|T3 Code/);
+    assert.doesNotMatch(JSON.stringify(a.calls), /fixture-identifier|sub-agent|T3 Code:/);
     a.close();
   }
 });
@@ -306,7 +306,7 @@ test('sender notes are kept anywhere in a message, and the text around them is t
     assert.equal(await send(note + '开始'), note + 'Start');
     assert.equal(await send(note + note + '开始'), note + note + 'Start');
     assert.equal(await send('开始\n\n' + note + '结束'), 'Start\n\n' + note + 'Finish');
-    assert.doesNotMatch(JSON.stringify(a.calls), /fixture|T3 Code/);
+    assert.doesNotMatch(JSON.stringify(a.calls), /fixture|T3 Code:/);
     a.close();
   }
 });
@@ -518,7 +518,7 @@ test('scheduled tasks and T3 tool messages keep their sender note', async () => 
   ]) {
     const a = fixture('claude');
     assert.equal((await a.rewriteInput(claudeUser(note + '开始'))).message.content, note + 'Start');
-    assert.doesNotMatch(JSON.stringify(a.calls), /T3 Code/);
+    assert.doesNotMatch(JSON.stringify(a.calls), /T3 Code:/);
     a.close();
   }
 });

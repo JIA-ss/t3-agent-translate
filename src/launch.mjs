@@ -88,6 +88,11 @@ export function createAdapter(provider, settings, fetchImpl) {
   // Keep original text and user echoes provisional until the CLI accepts the RPC.
   // ACP responds at the end of the turn. Flush its streamed output before settling.
   const pending = new Map();
+  // A start or fork names the new chat only in its response.
+  const opening = new Map();
+  const opens = provider === 'codex'
+    ? ['thread/start', 'thread/resume', 'thread/fork']
+    : ['session/new', 'session/load', 'session/resume', 'session/fork'];
   return {
     urgentInput(msg) {
       // Only Claude can withdraw a prompt that is still being translated. For
@@ -107,6 +112,7 @@ export function createAdapter(provider, settings, fetchImpl) {
       stream.cancel();
       raw.close?.();
       pending.clear();
+      opening.clear();
       translate.close();
     },
     async rewriteInput(msg) {
@@ -114,6 +120,11 @@ export function createAdapter(provider, settings, fetchImpl) {
           (provider === 'claude' && msg.type === 'user' && msg.message?.role === 'user' && !msg.tool_use_result))
         stream.cancel();
       try {
+        if (translate.cwd && msg.id != null && opens.includes(msg.method)) {
+          if (opening.size >= 512) opening.delete(opening.keys().next().value);
+          const { cwd, threadId, sessionId } = msg.params ?? {};
+          opening.set(msg.id, { cwd, id: msg.method.endsWith('/fork') ? undefined : threadId ?? sessionId });
+        }
         const codex = provider === 'codex' && ['turn/start', 'turn/steer'].includes(msg.method);
         const acp = provider === 'antigravity' && msg.method === 'session/prompt';
         if (!codex && !acp) return await raw.input(msg);
@@ -145,6 +156,15 @@ export function createAdapter(provider, settings, fetchImpl) {
       }
     },
     async rewriteOutput(msg, emit) {
+      if (msg.method == null && opening.has(msg.id)) {
+        const ref = opening.get(msg.id);
+        opening.delete(msg.id);
+        const r = msg.result;
+        if (r && !msg.error) {
+          const chat = r.thread ?? r.session;
+          translate.cwd(chat?.id ?? r.threadId ?? r.sessionId ?? ref.id, chat?.cwd ?? r.cwd ?? ref.cwd);
+        }
+      }
       const rpc = msg.method == null && pending.get(msg.id);
       const response = emit || provider === 'antigravity' ? await stream.output(msg, emit) : await raw.output(msg);
       if (rpc && ('error' in msg || 'result' in msg)) {

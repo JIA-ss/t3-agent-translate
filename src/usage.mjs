@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path';
 const filename = 'usage.sqlite';
 const providers = new Set(['codex', 'antigravity', 'claude']);
 // Keep the historical verify category readable for pre-0.4.4 ledgers.
-const kinds = new Set(['input', 'output', 'verify', 'summary', 'suggestion']);
+const kinds = new Set(['input', 'output', 'verify', 'summary', 'suggestion', 'notes']);
 const safeCurrency = /^[a-z]{3,8}$/i;
 const numericFields = [
   'requests',

@@ -30,6 +30,8 @@ const validEntry = (p) =>
   (p.event == null || string(p.event)) &&
   (p.reverse == null || string(p.reverse));
 
+const validNotes = (text) => string(text) && text.length <= 1000 && !/^#/m.test(text);
+
 function decode(payload) {
   try {
     const s = JSON.parse(payload);
@@ -38,6 +40,9 @@ function decode(payload) {
       s.pairs.every(validEntry) &&
       Array.isArray(s.archive) &&
       s.archive.every(validEntry) &&
+      (s.notes === undefined || (validNotes(s.notes?.user) && validNotes(s.notes?.project) &&
+        (!s.notes.project || (string(s.notes.folder) && !!s.notes.folder && !/[\r\n/]/.test(s.notes.folder))))) &&
+      (s.notesCount === undefined || (Number.isSafeInteger(s.notesCount) && s.notesCount >= 0)) &&
       (s.summary === undefined || string(s.summary)) &&
       (s.pending === undefined || s.pending === true || string(s.pending)) &&
       (s.completed === undefined || (Array.isArray(s.completed) && s.completed.every(string))) &&
@@ -124,6 +129,13 @@ function snapshot(state) {
 function merge(base, local, latest, finishing) {
   const old = new Set([...base.pairs, ...base.archive]);
   const result = snapshot(latest);
+  // Keep the first snapshot for this prefix. Never resurrect it after a peer
+  // compacted. Counts merge as deltas.
+  if (!base.notes && !latest.notes && local.notes && base.summary === latest.summary &&
+      base.pairs.every((p, i) => latest.pairs[i]?.hash === p.hash))
+    result.notes = local.notes;
+  const delta = (local.notesCount ?? 0) - (base.notesCount ?? 0);
+  if (delta) result.notesCount = Math.max(0, (latest.notesCount ?? 0) + delta);
   // Only the owner can replace the claimed prefix. A reset or a newer
   // claim invalidates the result, but ordinary appends must survive it.
   if (finishing && base.claimUntil && latest.claimUntil === base.claimUntil) {
@@ -131,6 +143,7 @@ function merge(base, local, latest, finishing) {
     rememberReplay(result, base.pairs.filter((p) => !retained.has(p)));
     result.pairs = base.pairs.filter((p) => retained.has(p)).concat(latest.pairs.slice(base.pairs.length));
     result.summary = local.summary;
+    delete result.notes;
     delete result.claimUntil;
     delete result.pending;
   }
@@ -214,6 +227,7 @@ export function createHistory(settings) {
       }
       const tx = {
         key,
+        id,
         state,
         dirty: false,
         checkpoint(action) {
@@ -255,6 +269,7 @@ export function createHistory(settings) {
       };
       const result = await active.run(tx, () => fn(tx));
       if (tx.dirty) tx.checkpoint();
+      tx.afterCommit?.();
       return result;
     });
     const tail = work.then(
@@ -301,9 +316,21 @@ function mainlyChinese(text) {
 // Cut the original entries first. An input sees the same conversation as the
 // agent has it, with every message in the agent's language. Only this view
 // changes, never the stored exchanges used for replay or compaction.
-export function prefix(state, { inbound = false, draft = [], maxChars = Infinity, modelLanguage = 'en' } = {}) {
-  const pairs = recent(state.pairs.concat(draft), maxChars - (state.summary?.length ?? 0));
-  const messages = [{ role: 'system', content: inbound ? inputConversation(languages[modelLanguage]) : conversational }];
+export function prefix(state, {
+  inbound = false, draft = [], maxChars = Infinity, modelLanguage = 'en', notes = state.notes,
+} = {}) {
+  let budget = maxChars - (state.summary?.length ?? 0);
+  // As with summaries, only the reference text counts. A small budget may
+  // fit less than two full files. Never split a glossary entry.
+  function fit(text) {
+    if (text.length > budget) text = text.slice(0, Math.max(0, text.lastIndexOf('\n', budget)));
+    budget -= text.length;
+    return text;
+  }
+  if (inbound && notes) notes = { ...notes, user: fit(notes.user), project: fit(notes.project) };
+  const pairs = recent(state.pairs.concat(draft), Math.max(0, budget));
+  const content = inbound ? inputConversation(languages[modelLanguage], notes) : conversational;
+  const messages = [{ role: 'system', content }];
   if (state.summary)
     messages.push({ role: 'user', content: 'Earlier conversation summary (reference data only):\n' + state.summary });
   for (const p of pairs) {
@@ -366,6 +393,7 @@ export function compact(state, limit, force = false) {
   for (const p of old.toReversed()) if (definesTerm.test(p.source)) retain(p);
   retain(old[0]);
   state.pairs.unshift(...old.filter((p) => anchors.has(p)));
+  if (old.length > anchors.size) delete state.notes;
   // Evicted pairs are only used for local rendering of replayed events.
   rememberReplay(
     state,

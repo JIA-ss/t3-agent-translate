@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.6.4">v0.6.4</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.7.0">v0.7.0</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## Chat in your language
@@ -176,6 +176,25 @@ Merge these optional fields into `translator`. Use a private directory dedicated
 
 </details>
 
+<details>
+<summary><strong>Personal and project notes for your input</strong></summary>
+
+If the translator often mishears a name, give it a short note such as `atlas = the build server`. To let it keep these notes up to date, add the following settings inside `translator`. If you already use `context`, keep your settings and add only `notesDir`. Choose an absolute path outside your projects so you cannot accidentally commit the files.
+
+```json
+{
+  "context": true,
+  "notesDir": "/absolute/private/translation-notes"
+}
+```
+
+- **What gets sent.** When translating your input, the translator sees the notes in `user.md` across all projects. If there are notes in `projects/<folder>-<hash>.md`, it also sees those notes and the project folder name. Reply requests never include notes. The hash is the first eight hex digits of the project root's SHA-256. Git worktrees share notes with the main checkout. Submodules have their own. Outside Git, the working folder is the project. Your home folder and the filesystem root use only `user.md`.
+- **What gets saved.** The files are plain Markdown, one note per line. Edit or delete them at any time. Lines starting with `#`, including the project path at the top, stay local and do not count toward the limit. Each file contributes up to 1,000 UTF-16 units, stopping at the last whole line that fits. Notes use part of the input context budget. The directory must be private (`0700`), as it is when the plugin creates it.
+- **When changes appear.** A chat takes the first nonempty set of notes it finds on input and keeps it until older messages are trimmed or summarized. New chats see edits immediately. With `context.stateDir`, the chat's copy and count survive restarts in plaintext history. To erase those copies too, clear the history as described below.
+- **Automatic updates.** After every 10 accepted inputs in a chat, one extra background request sends the input conversation, current notes and project folder name to the same translator. The translator decides what to add or remove, up to five edits at a time, with new lines of at most 120 characters. It is told to keep names and terms, and to leave out typos, prices, people, customers and keys. Your messages never wait for this request. This may cost extra and appears as `notes` in usage. Check the files for mistakes or sensitive details. Deleted notes can be learned again. Remove `notesDir` to stop using and updating notes. They are off by default and require context.
+
+</details>
+
 <a id="conversation-context-opt-in"></a>
 
 <details>
@@ -193,7 +212,7 @@ All three adapters use the same context engine. Put the following field inside `
 ```
 
 - **Append-only requests.** A fixed instruction comes first, then every earlier request with its translation exactly as sent, then the new text. Each new message reuses the saved conversation as a prefix that the service can cache. Inputs and replies each have their own prefix. For an input, the translator reads the conversation with every message marked as from or to the agent. Replies are paired with the agent's own wording. A message that has no version in the agent's language is left out of what an input sees. In an earlier DeepSeek test, 178 real replies in one session reached 99% cache hits, and shorter everyday chats 93%.
-- **Meaning before wording.** For your input the translator gets a short instruction instead of the reply rules. It is told that it is your voice and not the agent, and that the agent sees only what it writes. Its job is to pass on the whole message: use the whole conversation to work out what you mean, including typos, homophones and dropped words, and say it for you in clear, natural language. When you quote a reply, the quote is translated first so your words can refer to it. Pasted logs, reports and quotes are translated as they stand. It can still misread a message, so check the agent's answer when a detail matters.
+- **Meaning before wording.** For your input the translator gets a short instruction instead of the reply rules. It is told that you work with a coding assistant in T3 Code and read replies in Chinese. It speaks for you, and the agent sees only what it writes. Its job is to pass on the whole message: use the whole conversation to work out what you mean, correct typos and speech recognition mistakes, and say it for you in clear, natural language. When you quote a reply, the quote is translated first so your words can refer to it. Pasted logs, reports and quotes are translated as they stand. It can still misread a message, so check the agent's answer when a detail matters.
 - **Long messages.** The wrapper splits long messages by size. Up to four input parts translate in parallel with the same history. Their exchanges are saved in order. Reply parts run in sequence so each can use the preceding answer when context is on.
 - **What reaches the translator.** Chat text and its translations in chronological order, including keys, inline code, code blocks, paths and links. This includes plans, task labels, questions and answers, subagent reports, `send_to_user` messages and Claude's public updates. Claude subagents have separate contexts and share the main task list. Other tool data, reasoning, system instructions, attachments and images are excluded. Text copied into ordinary prose still counts as prose. The agent receives images and documents directly, and they are never sent to the translator.
 - **Size.** `maxChars` counts the UTF-16 length of source and translation plus eight per record. With `"compaction": "follow"` the default is 240,000 on the official DeepSeek endpoint and 48,000 elsewhere. Keep it below your translation model's input budget. The current message has its own limit of 400,000 characters and is translated in parts. If a single turn outgrows the limit, the older half is dropped once, so the start of the following requests stays the same.

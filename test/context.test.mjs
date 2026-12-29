@@ -88,7 +88,7 @@ test('each direction extends its own cache prefix through drafts and multipart e
     ...outbound('旧', '错了', 'German'), ...outbound('空', '', 'German'), ...outbound('', 'Leer', 'German'),
   ]);
   assert.equal(inputs[0].role, 'system');
-  assert.equal(digest(inputs[0].content), 'f7a9ec6535f6b224b08508d95b4368b38b4db2e9ba9785f5ff35752306fa9f61');
+  assert.equal(digest(inputs[0].content), 'c35d26ae68162018401580034562f1a784888448d5484f37baeb99a4052a51ac');
   assert.deepEqual(inputs.slice(1), [
     summary, ...userInput('检查', 'Prüfen'), ...agentReply('一', 'Eins'),
     ...agentReply('二', 'Zwei'), ...userInput('好', 'Gut'),
