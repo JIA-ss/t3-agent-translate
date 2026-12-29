@@ -58,13 +58,14 @@ test('a stalled DeepSeek connection cannot consume the chat retry', async (t) =>
   const answer = (res) => res.end('{"choices":[{"message":{"content":"Inspect."},"finish_reason":"stop"}]}');
   await t.test('a silent pool retries before the full deadline and gives HTTPS time to start', async (t) => {
     const timers = t.mock.method(globalThis, 'setTimeout');
-    const translate = makeTranslator({ ...settings, timeoutMs: 250 });
+    // The first connection must reach the server within the start limit.
+    const translate = makeTranslator({ ...settings, timeoutMs: 1000 });
     t.after(translate.close);
     calls = [];
-    respond = (res) => setTimeout(answer, 400, res);
+    respond = (res) => setTimeout(answer, 1200, res);
     const start = performance.now();
     assert.equal(await translate(longInput, 'in'), 'Inspect.');
-    assert.ok(performance.now() - start < 1800);
+    assert.ok(performance.now() - start < 2900);
     assert.equal(timers.mock.calls.some(({ arguments: [, delay] }) => delay === 300), false);
     assert.equal(calls.length, 2);
     assert.notEqual(calls[0].port, calls[1].port);

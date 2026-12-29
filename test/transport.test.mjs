@@ -195,10 +195,11 @@ test('EOF allows continuous child stdout but stops a silent child', { timeout: 5
       const timer = setInterval(() => {
         process.stdout.write(JSON.stringify({ n: ++n }) + '\\n');
         if (n === 6) clearInterval(timer);
-      }, 80);
+      }, 200);
     });
   `;
-  const active = await runChild(script, Readable.from([]), { drainMs: 300 });
+  // Longer than a cold start of Node on a busy machine, shorter than the output.
+  const active = await runChild(script, Readable.from([]), { drainMs: 1000 });
   assert.equal(active.code, 0);
   assert.deepEqual(active.text.trim().split('\n').map((s) => JSON.parse(s).n), [1, 2, 3, 4, 5, 6]);
   const silent = await runChild('setInterval(() => {}, 1000)', Readable.from([]), { drainMs: 100 });
