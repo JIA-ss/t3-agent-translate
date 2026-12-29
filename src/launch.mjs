@@ -16,8 +16,8 @@ const bins = ['t3-codex-translate.mjs', 't3-claude-translate.mjs', 'agy', 'docto
   fileURLToPath(new URL('../bin/' + file, import.meta.url))
 );
 const unavailable = '翻译服务暂不可用，这条输入未发送给模型。原消息保留在 T3，请稍后重试。';
-// Retrying does not remove these faults.
-const accountFaults = {
+const inputFaults = {
+  timeout: '翻译超时，这条输入未发送给模型。原消息保留在 T3，请稍后重试。',
   balance: '未发送：翻译服务的账户余额不足。原消息保留在 T3，请充值后重试。',
   access: '未发送：翻译服务拒绝访问，密钥无效或没有权限。原消息保留在 T3，请检查插件配置后重试。',
 };
@@ -128,7 +128,7 @@ export function createAdapter(provider, settings, fetchImpl) {
       } catch (error) {
         const reason =
           error instanceof TranslationUnavailable
-            ? (accountFaults[error.reason] ?? unavailable)
+            ? (inputFaults[error.reason] ?? unavailable)
             : Object.hasOwn(reasons, error?.message)
               ? reasons[error.message]
               : blocked;

@@ -317,6 +317,18 @@ test('transient faults retry after 300 ms and suppress extra attempts for 20 sec
   }
 });
 
+test('a reply outage does not use up the next input retry', async () => {
+  let inputs = 0;
+  const translate = model((s) => {
+    if (s === '检查' && ++inputs === 2) return 'Inspect';
+    throw new DOMException('expired', 'TimeoutError');
+  });
+  await assert.rejects(translate('Test output.', 'out'), TranslationUnavailable);
+  assert.equal(await translate('检查', 'in'), 'Inspect');
+  assert.equal(inputs, 2);
+  translate.close();
+});
+
 test('a successful retry delivers once and permanent backend errors never retry', async () => {
   let calls = 0;
   const recover = model(() => ++calls === 1 ? new Response(null, { status: 502 }) : 'Inspect');

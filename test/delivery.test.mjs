@@ -583,6 +583,19 @@ test('Claude retains the exact user envelope across an outage and accepts an exp
   }
 });
 
+test('Claude reports a translation timeout without leaking content or sending a turn', async (t) => {
+  const a = fixture('claude', { beforeReply() { throw new DOMException('private failure', 'TimeoutError'); } });
+  t.after(() => a.close());
+  const input = claudeUser('一条私密消息', 's');
+  const result = (await a.rewriteInput(input)).message;
+  assert.equal(result.is_error, true);
+  assert.equal(result.num_turns, 0);
+  assert.match(result.errors[0], /翻译.*超时.*未发送.*重试/);
+  assert.doesNotMatch(JSON.stringify(result), /私密消息|private failure/);
+  assert.equal(a.calls.length, 2);
+  assert.deepEqual(a.calls[1], a.calls[0]);
+});
+
 test('an empty balance or a refused key is named once, and replies stay readable', async () => {
   for (const [status, input, output] of [
     [402, /余额不足.*充值/, /余额不足.*英文原文/],

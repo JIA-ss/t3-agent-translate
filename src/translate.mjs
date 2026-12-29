@@ -1,3 +1,5 @@
+import { request as httpsRequest } from 'node:https';
+import { Readable } from 'node:stream';
 import { suggest } from './suggestions.mjs';
 import { openUsage } from './usage.mjs';
 import { createCompaction } from './compaction.mjs';
@@ -14,7 +16,7 @@ import { languages } from './config.mjs';
 class BadAnswer extends Error {}
 // Distinguish an unavailable service from a malformed input or translation.
 // Never include request text, credentials or raw network errors in a reply.
-// `reason` names a fault that only the user can remove.
+// Only fixed reason codes reach the adapters.
 export class TranslationUnavailable extends Error {
   constructor(reason) {
     super('translator unavailable');
@@ -77,7 +79,23 @@ function complete(finish, content) {
   return content;
 }
 
-export function makeTranslator(settings, fetchImpl = fetch) {
+// Aborting one HTTP/2 stream can leave fetch retrying on the same stalled
+// connection. Node's HTTPS client uses a separate HTTP/1.1 pool, honors its
+// configured proxy and never follows redirects. Keep the same response limits.
+function retryDeepSeekInput(url, { method, headers, body, signal }) {
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(url, {
+      method, signal, headers: { ...headers, connection: 'close', 'accept-encoding': 'identity' },
+    }, (res) => {
+      const status = res.statusCode;
+      resolve({ ok: status >= 200 && status < 300, status, body: Readable.toWeb(res) });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+export function makeTranslator(settings, fetchImpl) {
   const { url, key, model, modelLanguage, timeoutMs, deepseek } = settings;
   const pending = new Map();
   const cache = new Map();
@@ -100,28 +118,33 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       : null;
   // A short network fault must not cost the user a message. During an outage
   // the extra attempt stops, so replies are not delayed twice each time.
-  let outageUntil = 0;
+  // A failed reply can fall back to the original, but an input cannot.
+  // Give the next input its own opportunity to recover.
+  const outageUntil = { input: 0, output: 0 };
   const closing = new AbortController();
   async function request(messages, options, kind = 'summary', signal, stream) {
     const chat = kind === 'input' || kind === 'output';
+    let transport = fetchImpl ?? fetch;
     for (let attempt = 0; ; attempt++) {
       try {
-        const content = await requestOnce(messages, options, kind, signal, stream);
-        outageUntil = 0;
+        const content = await requestOnce(messages, options, kind, signal, stream, transport);
+        if (chat) outageUntil[kind] = 0;
         return chat ? content : content.trim();
       } catch (error) {
         if (!chat || stream?.piece.shown || error instanceof BadAnswer) throw error;
         if (closing.signal.aborted || signal?.aborted) throw new TranslationUnavailable();
-        if (attempt || error.permanent || Date.now() < outageUntil) {
-          outageUntil = Date.now() + 20000;
-          throw new TranslationUnavailable(error.reason);
+        const timeout = error.name === 'TimeoutError';
+        if (attempt || error.permanent || Date.now() < outageUntil[kind]) {
+          outageUntil[kind] = Date.now() + 20000;
+          throw new TranslationUnavailable(timeout ? 'timeout' : error.reason);
         }
+        if (timeout && deepseek && kind === 'input' && !fetchImpl) transport = retryDeepSeekInput;
         await wait(300);
         if (closing.signal.aborted || signal?.aborted) throw new TranslationUnavailable();
       }
     }
   }
-  async function requestOnce(messages, options, kind, signal, stream) {
+  async function requestOnce(messages, options, kind, signal, stream, transport) {
     let metering,
       ok = false;
     const start = performance.now();
@@ -140,7 +163,8 @@ export function makeTranslator(settings, fetchImpl = fetch) {
           : kind === 'suggestion'
             ? Math.min(timeoutMs, 5000)
             : Math.min(60000, timeoutMs + messages.at(-1).content.length * 4),
-        stream?.progress
+        stream?.progress,
+        transport
       );
       ok = true;
       return content;
@@ -158,7 +182,7 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       }
     }
   }
-  async function send(messages, options, observe, signal, deadline, progress) {
+  async function send(messages, options, observe, signal, deadline, progress, transport) {
     const body = {
       model,
       stream: !!progress,
@@ -167,17 +191,23 @@ export function makeTranslator(settings, fetchImpl = fetch) {
       messages,
       ...options,
     };
-    const result = await readReply(
-      await fetchImpl(url, {
+    const timeout = AbortSignal.timeout(deadline);
+    const combined = AbortSignal.any([closing.signal, timeout, ...(signal ? [signal] : [])]);
+    let result;
+    try {
+      const response = await transport(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(key ? { authorization: 'Bearer ' + key } : {}) },
         redirect: 'error',
         body: JSON.stringify(body),
-        signal: AbortSignal.any([closing.signal, AbortSignal.timeout(deadline), ...(signal ? [signal] : [])]),
-      }),
-      observe,
-      progress
-    );
+        signal: combined,
+      });
+      result = await readReply(response, observe, progress);
+    } catch (error) {
+      // HTTPS and fetch may wrap the same deadline as AbortError mid-body.
+      combined.throwIfAborted();
+      throw error;
+    }
     if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(result)) throw new BadAnswer('unsafe translation');
     return result;
   }

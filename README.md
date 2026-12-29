@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.6.2">v0.6.2</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.6.3">v0.6.3</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## Chat in your language
@@ -201,7 +201,8 @@ All three adapters use the same context engine. Put the following field inside `
 - **No usable native summary.** If older entries must go, one extra request asks the configured translation model for a short summary of them. The wrapper hides recognized code, paths and links in this request. It omits translations, raw tool payloads and attachments. Its output is capped at 1,024 tokens. It may add latency and cost.
 - **Limits and recovery.** A rejected or unavailable generated summary falls back to local trimming. Compaction changes the prefix once, so the next request misses the cache. Processes that share a session merge their records and never wait for each other's summary. If the store cannot be used, translation continues with history in memory.
 - **Persistence.** Optional SQLite history stores messages, translations and enabled summaries locally in plaintext. This includes keys, passwords, code blocks, inline code, file paths and links. History is separate for each provider, native session, endpoint, model, language and translator credential. Use a private directory outside repositories (0700 on Unix, database 0600). Inactive sessions older than 30 days are removed when the store opens. A bounded replay archive per session keeps up to 512 displaced records and 128 KiB of their text. Stop the wrapper and remove its dedicated state directory to erase local history. Changing the key or model starts a fresh namespace. Memory mode retains up to 128 sessions.
-- **Resume.** A stable provider session ID is required. Missing IDs, forks, portable handoffs and new native sessions may start without context. A cached replay does not append duplicate messages. Unrecognized historical text can be translated on its own without seeding live context. A transient network failure gets one retry after 300 ms if none of that piece has appeared yet. Repeated failures temporarily suppress retries. Authentication and balance errors receive no retry.
+- **Resume.** A stable provider session ID is required. Missing IDs, forks, portable handoffs and new native sessions may start without context. A cached replay does not append duplicate messages. Unrecognized historical text can be translated on its own without seeding live context.
+- **Retries.** After a transient network failure, the wrapper retries once after 300 ms if none of that piece has appeared yet. If input translation times out on the official DeepSeek endpoint, the retry sends the same request over a separate HTTPS connection. Repeated failures temporarily suppress retries separately for inputs and replies. Authentication and balance errors receive no retry.
 
 ### How each agent signals completion
 
