@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="协议测试" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.7.0">v0.7.0</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.7.1">v0.7.1</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## 用熟悉的语言对话
@@ -136,7 +136,7 @@ node bin/doctor.mjs doctor antigravity
 <details>
 <summary><strong>翻译边界、历史提交与协议检查</strong></summary>
 
-Codex、Claude Code 和 Antigravity 入口只翻译对话正文，不审核意图或判断权限。工具调用中只翻译面向用户的文字。命令、工具标题、API 错误、推理信息和系统指令原样通过，操作审批仍由原生客户端负责。插件会要求翻译服务保留已经是目标语言的文字。
+Codex、Claude Code 和 Antigravity 入口只翻译对话正文，不审核意图或判断权限。工具调用中只翻译面向用户的文字。命令、工具标题、API 错误、推理信息和系统指令原样通过，操作审批仍由原生客户端负责。插件会要求翻译服务保留已经是目标语言的文字。你要求智能体写外文内容（例如要发出去的英文邮件），或说明某段不要翻译时，这段文字按智能体的原文显示，只翻译它周围的说明。此功能需要开启 `context`。
 
 发送被拒的 `turn/start`、`turn/steer` 和 ACP `session/prompt` 不再提前写进翻译历史。Codex 以 CLI 收件回执为准，后续运行失败不代表输入被拒。ACP 和 Claude Code 的流式回答可以引用本轮临时输入。ACP 收到成功 RPC 回执后才持久化。Claude Code 在 Claude 开始回答时保存提问，之后中断这一轮，已经看到的内容仍会保留。连接意外中断可能丢失未确认的这一轮。Claude 的进度说明翻译后不携带签名。三个入口的提问、选项和计划都显示为中文。你的选择会换回智能体的原始措辞再送回，只有你自己输入的文字需要翻译。Codex 和 Claude 会复用会话中已显示的子智能体报告译文。Claude 还会翻译快速模式超额用量被拒的通知。出现在普通正文中的引用仍算正文。
 

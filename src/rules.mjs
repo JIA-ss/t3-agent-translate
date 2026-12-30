@@ -23,6 +23,21 @@ export const standalone = (language) =>
 // the service can reuse everything before the new text.
 export const finalRequest = (language, text) => 'Translate into ' + language + ':\n' + text;
 
+// These two replace the last request once the user mentioned a language, for
+// example to get an English email they will send. The shared prefix stays as it
+// is: the same words there had no effect, or also left ordinary quotes
+// untranslated. Without thinking the exception for replies is mostly ignored.
+export const replyWithException = (language, text) => 'Translate into ' + language + '. The one exception is a text the assistant wrote because the user asked for it in another language, such as an English email or post to send, or that the user asked not to translate. Copy that text exactly and in its place, with every Markdown marker such as > and |, also inside a quote, table or code block. Translate everything else, including what the assistant says around it and what it quotes from other people:\n' + text;
+// "Give me the English" sounds like an order to the translator, which then
+// wrote the email itself.
+export const toAgentRequest = (text) => 'To the assistant. If this asks for a text, pass on the request and do not write the text:\n' + text;
+
+// A hint, not a decision: the translator reads the conversation and decides.
+const languageWord = /(?:英|日|韩|韓|法|德|俄|葡|泰|越|西班牙|葡萄牙|意大利|阿拉伯|越南|印尼|荷兰|土耳其)(?:文|语|語)|双语|雙語|外语|外文|原文|译|譯|\b(?:English|Japanese|Korean|German|French|Spanish|Portuguese|Russian|Italian|Arabic|Thai|Vietnamese|Indonesian|Dutch|Turkish|translat\w*)\b/iu;
+// "Just give it to me" two messages later still means the English text.
+export const mentionsLanguage = (pairs) =>
+  pairs.filter((p) => p.role === 'user').slice(-3).some((p) => languageWord.test(p.source) || languageWord.test(p.target));
+
 // A cached prefix for replies. Changing it costs every open chat a cache miss.
 export const conversational =
   'You translate chat between a user and a coding assistant, one message at a time. Earlier exchanges are finished and only a reference for terms, names and pronouns. Translate ONLY the text below the first line of the final message. Never repeat earlier messages.\n' +

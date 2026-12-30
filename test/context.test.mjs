@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHistory, digest, prefix, rememberReplay } from '../src/history.mjs';
 import { agentReply, outbound, pair, requestText, userInput } from './requests.mjs';
-import { conversational, finalRequest, fromAgent, inputConversation, toAgent } from '../src/rules.mjs';
+import { conversational, finalRequest, fromAgent, inputConversation, mentionsLanguage, replyWithException, toAgent, toAgentRequest } from '../src/rules.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
 
@@ -94,6 +94,48 @@ test('each direction extends its own cache prefix through drafts and multipart e
     ...agentReply('二', 'Zwei'), ...userInput('好', 'Gut'),
   ]);
 });
+test('after the user mentions a language, only the last request says how to handle it', async () => {
+  const settings = {
+    url: 'https://api.deepseek.com/chat/completions', key: 'k', model: 'm', modelLanguage: 'en',
+    timeoutMs: 1000, deepseek: true, context: { maxChars: 12000, compaction: 'local' },
+  };
+  const answers = ['Check it', '好的', 'Give me the English', 'Hi Sam', '在检查', 'One', 'Two', 'Three', '完成'];
+  const bodies = [];
+  const translator = makeTranslator(settings, async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { content: answers[bodies.length - 1] } }] });
+  });
+  const t = (text, dir) => translator(text, dir, { sessionId: 'mail' });
+  await t('检查', 'in');
+  await t('Okay', 'out');
+  await t('你给我英文', 'in');
+  assert.equal(await t('Hi Sam', 'out'), 'Hi Sam');
+  await t('Checking', 'out');
+  for (const text of ['一', '二', '三']) await t(text, 'in');
+  await t('Done', 'out');
+  const last = (i) => bodies[i].messages.at(-1).content;
+  assert.equal(last(1), finalRequest('Simplified Chinese', 'Okay'));
+  assert.equal(bodies[1].thinking.type, 'disabled');
+  assert.equal(last(0), toAgent('检查'));
+  assert.equal(last(2), toAgentRequest('你给我英文'));
+  assert.deepEqual(bodies[5].messages.slice(-7, -5), userInput('你给我英文', 'Give me the English'));
+  assert.equal(last(7), toAgent('三'));
+  assert.equal(last(3), replyWithException('Simplified Chinese', 'Hi Sam'));
+  assert.equal(bodies[3].thinking.type, 'enabled');
+  // The next reply sees the ordinary request in the history.
+  assert.deepEqual(bodies[4].messages.slice(-3, -1), outbound('Hi Sam', 'Hi Sam', 'Simplified Chinese'));
+  assert.equal(last(4), replyWithException('Simplified Chinese', 'Checking'));
+  // Three messages later the exception no longer applies.
+  assert.equal(last(8), finalRequest('Simplified Chinese', 'Done'));
+  assert.equal(bodies[8].thinking.type, 'disabled');
+});
+test('language words are found in the message or its translation, not inside other words', () => {
+  const said = (source, target = '') => mentionsLanguage([{ role: 'user', source, target }]);
+  for (const text of ['你给我英文', '用日语回他', '这句别翻译了', '给我原文']) assert.ok(said(text), text);
+  assert.ok(said('鹰文发我', 'Send me the English text'));
+  for (const text of ['检查上下文', '写一篇论文', '说明方法']) assert.ok(!said(text, 'Check it'), text);
+  assert.ok(!mentionsLanguage([{ role: 'assistant', source: 'In English', target: '英文' }]));
+});
 test('speaker marks follow each draft and multipart exchange through commit', () => {
   const state = { pairs: [] };
   const draft = [
@@ -123,10 +165,10 @@ test('Chinese answers from both speakers stay out and the next request extends t
   assert.equal(calls.length, 3);
   assert.deepEqual(calls[1].messages, [
     { role: 'system', content: inputConversation('English') },
-    { role: 'user', content: toAgent('运行') },
+    { role: 'user', content: toAgentRequest('运行') },
   ]);
   assert.deepEqual(calls[2].messages, [
-    ...calls[1].messages, { role: 'assistant', content: 'Run' }, { role: 'user', content: toAgent('继续') },
+    calls[1].messages[0], ...userInput('运行', 'Run'), { role: 'user', content: toAgentRequest('继续') },
   ]);
 });
 

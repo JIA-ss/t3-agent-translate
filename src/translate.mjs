@@ -9,7 +9,7 @@ import { protect, separateMedia, media, rebind, earlierDisplay, PartialDisplayEr
 import { commandPrefix, splitEnvelope } from './envelope.mjs';
 import { translateSection } from './delegated.mjs';
 import { splitCitations } from './citations.mjs';
-import { standalone, finalRequest, toAgent } from './rules.mjs';
+import { standalone, finalRequest, replyWithException, mentionsLanguage, toAgent, toAgentRequest } from './rules.mjs';
 import { splitUnits, needsTranslation, pool } from './units.mjs';
 import { languages } from './config.mjs';
 
@@ -246,13 +246,14 @@ export function makeTranslator(settings, fetchImpl) {
   }
   // Store the exact exchanges before any display repairs. With context,
   // reply parts extend the last answer. Input parts share the same prefix.
-  async function translateUnits(source, lang, history, inbound, signal, stream, restore) {
+  async function translateUnits(source, lang, history, inbound, signal, stream, restore, language) {
     const units = splitUnits(source);
     const sent = [];
     const messages = history || [{ role: 'system', content: standalone(lang) }];
     // Finding what a hasty message means takes a moment of thought. The replies
-    // of the agent are finished text and appear without that delay.
-    const options = inbound && history ? inputOptions : undefined;
+    // of the agent are finished text and appear without that delay, unless
+    // the user may have asked for one of them in another language.
+    const options = history && (inbound || language) ? inputOptions : undefined;
     let failure;
     // A translator drops the whitespace around a part. Where this wrapper cut
     // the text, that whitespace separates two lines or indents the next one.
@@ -274,8 +275,10 @@ export function makeTranslator(settings, fetchImpl) {
       signal?.throwIfAborted();
       if (stream) stream.joined = (answer) => joined(i, answer, false);
       const user = { role: 'user', content: !history ? part : inbound ? toAgent(part) : finalRequest(lang, part) };
+      // The history keeps the ordinary request, as the next prefix does.
+      const last = history && language ? { role: 'user', content: inbound ? toAgentRequest(part) : replyWithException(lang, part) } : user;
       try {
-        const answer = await request([...messages, user], options, inbound ? 'input' : 'output', signal, stream);
+        const answer = await request([...messages, last], options, inbound ? 'input' : 'output', signal, stream);
         sent[i] = [part, answer];
         if (stream) stream.previous += joined(i, answer);
         if (history && !inbound) messages.push(user, { role: 'assistant', content: answer });
@@ -379,6 +382,8 @@ export function makeTranslator(settings, fetchImpl) {
     const history = live && prefix(tx.state, {
       inbound, notes: notes ? tx.state.notes : null, draft: tx.draft, maxChars: settings.context.maxChars, modelLanguage,
     });
+    const language = live && !meta.user &&
+      mentionsLanguage(inbound ? [...transcript, { role, source, target: '' }] : transcript);
     const piece = !inbound && meta.piece?.preview ? meta.piece : undefined;
     const stream = piece && {
       piece,
@@ -394,7 +399,7 @@ export function makeTranslator(settings, fetchImpl) {
     };
     let target, sent, result;
     try {
-      const units = await translateUnits(source, lang, history, inbound, meta.signal, stream, restore);
+      const units = await translateUnits(source, lang, history, inbound, meta.signal, stream, restore, language);
       ({ target, sent } = units);
       result = render(target);
       if (units.failure) throw new PartialDisplayError(result, units.failure.reason);

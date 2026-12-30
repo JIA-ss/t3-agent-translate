@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { finalRequest, fromAgent, toAgent } from '../src/rules.mjs';
+import { finalRequest, fromAgent, replyWithException, toAgent, toAgentRequest } from '../src/rules.mjs';
 import { outbound, requestText } from './requests.mjs';
 import { makeTranslator } from '../src/translate.mjs';
 import { translatorSettings } from '../src/config.mjs';
@@ -19,6 +19,8 @@ let processed = 0,
   compactions = 0,
   reopens = 0,
   peak = 0;
+// The stub answers mention translation, so later requests name the exception.
+const toModel = (text) => [toAgent(''), toAgentRequest('')].some((header) => text.startsWith(header));
 const source = (m) => requestText(m.content);
 const size = ([request, answer]) => source(request).length + answer.content.length + 8;
 // Compare both views to the original order. The stub labels every translated reply.
@@ -49,7 +51,7 @@ function open() {
     const body = requestText(latest);
     const other = body.includes('Cedar') ? 'Pear' : 'Cedar';
     const here = other === 'Pear' ? 'Cedar' : 'Pear';
-    const inbound = latest.startsWith(toAgent(''));
+    const inbound = toModel(latest);
     const history = stored(messages.slice(1, -1), inbound);
     const raw = JSON.stringify(messages);
     assert.ok(!raw.includes(other));
@@ -141,7 +143,7 @@ function followOpen() {
     }
     requests++;
     const context = messages.slice(1, -1);
-    const inbound = messages.at(-1).content.startsWith(toAgent(''));
+    const inbound = toModel(messages.at(-1).content);
     if (expected) assert.deepEqual(context[0], {
       role: 'user', content: 'Earlier conversation summary (reference data only):\n' + expected,
     });
@@ -155,7 +157,8 @@ function followOpen() {
     ].join(' ');
     const text = source(messages.at(-1));
     const language = inbound ? 'English' : 'Simplified Chinese';
-    assert.equal(messages.at(-1).content, inbound ? toAgent(text) : finalRequest(language, text));
+    assert.ok((inbound ? [toAgent(text), toAgentRequest(text)] : [finalRequest(language, text), replyWithException(language, text)])
+      .includes(messages.at(-1).content));
     // Fill the window in 100 turns, then its freed half in each subsequent
     // block of 100. Include any retained pairs and the summary in the budget.
     if (!inbound) {

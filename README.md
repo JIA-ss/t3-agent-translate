@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml"><img alt="Protocol tests" src="https://github.com/JIA-ss/t3-agent-translate/actions/workflows/test.yml/badge.svg?branch=main"></a>
-  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.7.0">v0.7.0</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
+  &nbsp; <a href="https://github.com/JIA-ss/t3-agent-translate/releases/tag/v0.7.1">v0.7.1</a> &nbsp; · &nbsp; Node.js 24+ &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 
 ## Chat in your language
@@ -136,7 +136,7 @@ Context is off by default. The wrapper forwards the first usable translation of 
 <details>
 <summary><strong>Translation scope, delivery and protocol compatibility</strong></summary>
 
-The Codex, Claude Code and Antigravity adapters translate conversation text without reviewing intent or permissions. Only display text is translated in tool traffic. Commands, tool titles, API errors, reasoning and system instructions pass through unchanged. The native client handles approvals. The translator is asked to leave text already in the target language unchanged.
+The Codex, Claude Code and Antigravity adapters translate conversation text without reviewing intent or permissions. Only display text is translated in tool traffic. Commands, tool titles, API errors, reasoning and system instructions pass through unchanged. The native client handles approvals. The translator is asked to leave text already in the target language unchanged. When you ask for a text in another language, such as an English email to send, or ask not to translate something, that text is shown as the agent wrote it and only the remarks around it are translated. This needs `context` to be on.
 
 Rejected Codex start/steer requests, Claude Code turns and ACP prompts stay out of durable translation history. Codex commits on the CLI's acknowledgment, even if subsequent execution fails. ACP stages the turn until the response arrives. Claude Code records a prompt once Claude starts answering it, so an interrupt later in the turn keeps what you have already read. A disconnect can drop unacknowledged text. Claude progress updates are translated without their signature. Questions, options and plans of all three agents are shown in Chinese. Your answer goes back in the agent's own wording, and only text you typed yourself is translated. Codex and Claude reuse subagent reports already shown in the session. Claude also translates the fast-mode overage rejection notice. Quotations included in ordinary messages remain chat text.
 
